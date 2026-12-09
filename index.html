@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#79c7e8" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23ffd166'/%3E%3Cpath d='M32 8 L32 48 L52 48 Z' fill='%2315917b'/%3E%3Cpath d='M12 52 Q32 42 52 52 L52 58 L12 58 Z' fill='%238a542f'/%3E%3C/svg%3E" />
+    <title>Dune Wanderer</title>
+  </head>
+  <body>
+    <main id="game-shell">
+      <div id="game-canvas" aria-label="Dune Wanderer game canvas"></div>
+      <div id="sun-glare"></div>
+      <div id="damage-flash"></div>
+      <div id="crosshair" class="hidden"><span></span></div>
+
+      <section id="hud" class="hidden" aria-live="polite">
+        <div id="player-card" class="panel">
+          <div class="player-row">
+            <div>
+              <div id="player-name">The Dune Wanderer</div>
+              <div id="player-level">Level 1 · 0 XP</div>
+            </div>
+            <div id="score">0</div>
+          </div>
+          <div class="bar-label"><span>Hull &amp; health</span><span id="health-text">100 / 100</span></div>
+          <div class="bar health"><div id="health-fill"></div></div>
+          <div class="bar-label"><span>Water carried</span><span id="water-text">0%</span></div>
+          <div class="bar water"><div id="water-fill"></div></div>
+          <div class="bar xp"><div id="xp-fill"></div></div>
+          <div id="ammo-row">
+            <span>● Stones <strong id="stone-count">18</strong></span>
+            <span>◆ Fire pots <strong id="fire-count">4</strong></span>
+          </div>
+        </div>
+
+        <div id="compass" class="panel"><div id="compass-track"></div><div id="compass-center"></div></div>
+
+        <aside id="quest-card" class="panel">
+          <div class="eyebrow">Water mission</div>
+          <h2 id="quest-title">The First Fetch</h2>
+          <p id="quest-text">Sail to Sun Oasis and fetch water.</p>
+          <div id="quest-progress"></div>
+        </aside>
+
+        <div id="speed-card" class="panel">
+          <div><span id="speed-value">0</span><small>km/h</small></div>
+          <div id="wind-label">Wind NE · gusting</div>
+          <div id="air-label">On the sand</div>
+        </div>
+
+        <div id="mimic-card" class="panel hidden">
+          <div class="eyebrow danger">Oasis Mimic</div>
+          <div class="bar mimic"><div id="mimic-fill"></div></div>
+        </div>
+
+        <canvas id="minimap" width="184" height="184" aria-label="Desert minimap"></canvas>
+        <div id="location-label"></div>
+        <div id="interact-prompt" class="hidden"><span class="key">E</span><span id="interact-text">Fetch water</span></div>
+        <div id="toast" class="hidden"></div>
+        <div id="controls-hint"><b>W</b> sail &nbsp; <b>A/D</b> steer &nbsp; <b>S</b> brake &nbsp; <b>Mouse</b> aim &nbsp; <b>Click</b> fire &nbsp; <b>E</b> interact</div>
+        <div id="enemy-bars"></div>
+        <div id="damage-numbers"></div>
+      </section>
+
+      <section id="start-screen" class="overlay">
+        <div class="start-copy">
+          <div class="eyebrow gold">Open-world desert action</div>
+          <h1>DUNE<br />WANDERER</h1>
+          <p class="tagline">Surf the dunes on a wind sail. Fetch water from the oases. Trust none of them.</p>
+          <button id="start-button" class="primary-button">Catch the wind</button>
+          <p class="start-note">Hold W to sail. Steer with A and D. Some oases are hungry.</p>
+        </div>
+        <div class="controls-card panel">
+          <h2>Controls</h2>
+          <div class="controls-grid">
+            <span><b>W</b> Hold to sail faster</span><span><b>A / D</b> Steer left / right</span>
+            <span><b>S</b> Brake</span><span><b>Mouse</b> Move aim point</span>
+            <span><b>Click / Space</b> Fire stone</span><span><b>Right click</b> Fire pot</span>
+            <span><b>Shift</b> Gust dash</span><span><b>E</b> Fetch / deliver</span>
+            <span><b>Esc</b> Pause</span><span><b>M</b> Mute</span>
+          </div>
+          <div class="warning">Slow down near water to fetch it. If the pool grows teeth, run.</div>
+        </div>
+      </section>
+
+      <section id="pause-screen" class="overlay menu-overlay hidden">
+        <div class="menu-card panel">
+          <div class="eyebrow gold">Paused</div>
+          <h2>The wind waits</h2>
+          <p>Resume the crossing, or restart the water mission.</p>
+          <button id="resume-button" class="primary-button">Resume</button>
+          <button id="restart-button" class="secondary-button">Restart</button>
+          <div class="mini-controls">A/D steer · W boost · S brake · Mouse aim · Click or Space fire · Shift gust dash · E interact</div>
+        </div>
+      </section>
+
+      <section id="level-screen" class="overlay menu-overlay hidden">
+        <div class="menu-card panel level-card">
+          <div class="eyebrow gold">Level up</div>
+          <h2>Choose a desert gift</h2>
+          <div class="choice-grid">
+            <button class="choice" data-choice="sail"><span>1</span><strong>Broader Sail</strong><small>More speed and stronger gust dash</small></button>
+            <button class="choice" data-choice="hull"><span>2</span><strong>Ironwood Hull</strong><small>+30 max health and repair</small></button>
+            <button class="choice" data-choice="catapult"><span>3</span><strong>Heavy Counterweight</strong><small>+30% catapult damage</small></button>
+          </div>
+        </div>
+      </section>
+
+      <section id="death-screen" class="overlay menu-overlay hidden">
+        <div class="menu-card panel">
+          <div class="eyebrow gold">Swallowed by the desert</div>
+          <h2>The dunes keep you</h2>
+          <p>You wake at camp with your quest progress intact, but the water is gone.</p>
+          <button id="respawn-button" class="primary-button">Sail again</button>
+        </div>
+      </section>
+
+      <section id="complete-screen" class="overlay menu-overlay hidden">
+        <div class="menu-card panel">
+          <div class="eyebrow gold">Mission complete</div>
+          <h2>The camp drinks tonight</h2>
+          <p id="complete-stats"></p>
+          <button id="continue-button" class="primary-button">Keep roaming</button>
+          <button id="complete-restart-button" class="secondary-button">Restart mission</button>
+        </div>
+      </section>
+    </main>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

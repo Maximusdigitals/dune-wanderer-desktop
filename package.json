@@ -1,0 +1,22 @@
+{
+  "dependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.65.2",
+    "vite": "^8.4.2"
+  },
+  "name": "dune-wanderer-desktop",
+  "private": true,
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite --host 127.0.0.1",
+    "preview": "vite preview --host 127.0.0.1",
+    "screenshot": "node scripts/screenshot.mjs",
+    "verify:desktop": "node scripts/verify-desktop.mjs",
+    "verify:gameplay": "node scripts/verify-gameplay.mjs"
+  },
+  "type": "module",
+  "version": "0.1.0",
+  "description": "Desktop-only OpenGame submission version of Dune Wanderer."
+}
