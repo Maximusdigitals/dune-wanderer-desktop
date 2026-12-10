@@ -17,6 +17,7 @@ page.on('console', (msg) => { if (msg.type() === 'error') errors.push(`console: 
 page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
 await page.goto(`${baseUrl}?autostart=1`, { waitUntil: 'networkidle', timeout: 45000 });
 await page.waitForTimeout(1600);
+await page.mouse.move(800, 250);
 
 const results = await page.evaluate(() => {
   const g = window.__DUNE_WANDERER__;
@@ -94,18 +95,65 @@ const results = await page.evaluate(() => {
   g.simulate(8);
   out.buzzardAfterEscape = buzzard.state;
 
+  out.oases = g.oases;
+  g.player.water = 0;
+  setPlayer(g.places.palmOasis.x + 5, g.places.palmOasis.z, Math.PI, 0);
+  g.interact();
+  out.palmFetch = { water: g.player.water, mimicState: g.mimic.state };
   setPlayer(g.places.mirageOasis.x + 5, g.places.mirageOasis.z, Math.PI, 0);
-  g.triggerMimic();
+  g.interact();
+  out.trapClosingState = g.mimic.state;
+  g.simulate(1.2);
+  out.mimicEruptingState = g.mimic.state;
   g.simulate(1.4);
   out.mimicChaseState = g.mimic.state;
   setPlayer(g.places.mirageOasis.x - 105, g.places.mirageOasis.z - 80);
   g.simulate(14);
   out.mimicAfterEscape = { state: g.mimic.state, homeDist: Math.hypot(g.mimic.pos.x - g.mimic.home.x, g.mimic.pos.z - g.mimic.home.z), quest: g.state.questStage };
 
-  setPlayer(g.places.sunOasis.x + 8, g.places.sunOasis.z, Math.PI, 0);
-  g.state.questStage = 0;
+  // Retrigger after escape, defeat the worm with a straight shot, then clean water.
+  setPlayer(g.places.mirageOasis.x + 5, g.places.mirageOasis.z, Math.PI, 0);
+  g.interact();
+  g.simulate(2.6);
+  out.sandwormRetriggerState = g.mimic.state;
+  g.mimic.hp = 20;
+  g.player.stones = 20;
+  g.player.reload = 0;
+  setPlayer(g.places.mirageOasis.x, g.places.mirageOasis.z + 27, Math.PI, 0);
+  g.simulate(0.8);
+  out.sandwormShotFired = g.fireCatapult(false);
+  g.simulate(0.6);
+  out.sandwormDefeat = { dead: g.mimic.dead, quest: g.state.questStage };
+  g.player.water = 0;
+  setPlayer(g.places.mirageOasis.x + 5, g.places.mirageOasis.z, Math.PI, 0);
   g.interact();
   out.fetch = { water: g.player.water, quest: g.state.questStage };
+
+  // Straight fast shooting, one-two rate, finite ammo and stone clump pickup.
+  g.projectiles.length = 0;
+  g.player.stones = 50;
+  g.player.reload = 0;
+  setPlayer(0, 45, Math.PI, 0);
+  g.simulate(0.5);
+  const shotStartStones = g.player.stones;
+  let shots = 0;
+  let firstVel = null;
+  let firstProjectile = null;
+  let velYAfter = null;
+  for (let i = 0; i < 30; i++) {
+    if (g.fireCatapult(false)) {
+      shots++;
+      const projectile = g.projectiles.filter((p) => !p.hostile).at(-1);
+      if (!firstVel && projectile) { firstVel = projectile.vel.toArray(); firstProjectile = projectile; }
+    }
+    g.simulate(0.05);
+    if (i === 0 && firstProjectile) velYAfter = firstProjectile.vel.y;
+  }
+  out.shooting = { shotsIn2s: shots, stonesUsed: shotStartStones - g.player.stones, firstVel, velYAfter, constants: g.shooting, guideVisible: g.getAim().guideVisible };
+  g.player.stones = 0;
+  setPlayer(-18, 42, Math.PI, 0);
+  g.simulate(0.25);
+  out.stonePickup = g.player.stones;
   return out;
 });
 
@@ -173,9 +221,22 @@ if (!results.travelerComplete) failures.push('traveler mini mission failed');
 if (results.buzzardFarState !== 'roost') failures.push(`buzzard aggroed from far: ${results.buzzardFarState}`);
 if (!['circle', 'dive', 'climb'].includes(results.buzzardCloseState)) failures.push(`buzzard did not aggro close: ${results.buzzardCloseState}`);
 if (!['return', 'roost'].includes(results.buzzardAfterEscape)) failures.push(`buzzard did not deaggro/return: ${results.buzzardAfterEscape}`);
-if (results.mimicChaseState !== 'chase') failures.push(`mimic did not chase: ${results.mimicChaseState}`);
+if (results.oases.length !== 3 || results.oases.filter((o) => o.trap).length !== 1) failures.push(`oasis trap ratio wrong: ${JSON.stringify(results.oases)}`);
+if (results.palmFetch.water !== 100 || results.palmFetch.mimicState !== 'dormant') failures.push('safe Palm Oasis fetch failed or triggered trap');
+if (results.trapClosingState !== 'closing') failures.push(`trap oasis did not close: ${results.trapClosingState}`);
+if (results.mimicEruptingState !== 'erupting') failures.push(`sandworm did not erupt: ${results.mimicEruptingState}`);
+if (results.mimicChaseState !== 'chase') failures.push(`sandworm did not chase: ${results.mimicChaseState}`);
 if (!['return', 'calm'].includes(results.mimicAfterEscape.state)) failures.push(`mimic did not leash/return: ${JSON.stringify(results.mimicAfterEscape)}`);
-if (results.fetch.water !== 100 || results.fetch.quest !== 1) failures.push('water fetch failed');
+if (results.sandwormRetriggerState !== 'chase') failures.push(`sandworm did not retrigger after escape: ${results.sandwormRetriggerState}`);
+if (!results.sandwormShotFired || !results.sandwormDefeat.dead || results.sandwormDefeat.quest !== 4) failures.push(`sandworm defeat path failed: ${JSON.stringify(results.sandwormDefeat)}`);
+if (results.fetch.water !== 100 || results.fetch.quest !== 5) failures.push('clean water fetch after sandworm failed');
+if (!(results.shooting.shotsIn2s >= 6 && results.shooting.shotsIn2s <= 7)) failures.push(`one-two fire rate wrong: ${results.shooting.shotsIn2s} shots in 2s`);
+if (results.shooting.stonesUsed !== results.shooting.shotsIn2s) failures.push('ammo did not decrease per shot');
+const shotSpeed = Math.hypot(...results.shooting.firstVel);
+if (Math.abs(shotSpeed - 92) > 0.5) failures.push(`straight shot speed wrong: ${shotSpeed}`);
+if (Math.abs(results.shooting.velYAfter - results.shooting.firstVel[1]) > 0.001) failures.push('player shot gained gravity drop');
+if (results.shooting.guideVisible) failures.push('dotted aim curve still visible');
+if (results.stonePickup !== 10) failures.push(`stone clump pickup failed: ${results.stonePickup}`);
 if (errors.length) failures.push(`browser errors: ${errors.join(' | ')}`);
 if (failures.length) {
   console.error(`FAILURES:\n- ${failures.join('\n- ')}`);

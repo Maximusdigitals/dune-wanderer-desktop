@@ -27,9 +27,9 @@ The production build is a static Vite site in `dist/`.
 - **W or Up:** hold to sail faster
 - **A / D or Left / Right:** steer left / right and tilt the board
 - **S or Down:** brake
-- **Mouse:** move the catapult aim point; the dotted arc and gold ring show where the stone will land
-- **Left click or Space:** fire a stone
-- **Right click:** fire a fire pot
+- **Mouse:** move the aim point; only a small gold ring marks it, with no trajectory curve
+- **Left click / hold or Space / hold:** rapid straight stone shots, one-two rhythm
+- **Right click / hold:** straight fire-pot shots
 - **Shift:** gust dash / dodge
 - **E:** fetch water, deliver water, rest and resupply
 - **Esc:** pause
@@ -42,9 +42,10 @@ Release **W** to coast. Hold **S** to brake near an oasis, then press **E** to f
 
 - One large bounded desert region (205-unit radius) with procedural rolling dunes, blue sky, bright sun, wind-blown sand, distant mesas, rocks, cacti, bones, palms, ruins, a watchtower, camp, two oases, an outpost, glass dunes, a stranded traveler, and three sand caves.
 - Sand-sail movement with steering tilt, slope acceleration, wind gusts, braking, gust dash, airtime off crests, landing feedback, crashes, and sand spray.
-- Water quest chain: fetch from Sun Oasis, deliver to camp, investigate Mirage Oasis, survive the oasis mimic, fetch revealed water, and deliver it home.
-- Catapult combat with mouse aim, arcing stones, explosive fire pots, ammo pickups, damage numbers, stun/knockback effects, XP, score, and level-up choices.
-- Encounters are territorial: sand maws, dune raptors, buzzards, and the oasis mimic only aggro when close, then leash, return to their zones, and calm down if you escape. Only a hidden random minority of identical-looking cacti shoot, and only in range. Roaming tornadoes pull or throw the board.
+- Water quest chain: fetch from Sun Oasis, deliver to camp, investigate Mirage Oasis, survive the giant sandworm trap oasis, fetch revealed water, and deliver it home.
+- Straight, fast stone and fire-pot shots with hold-to-fire, finite ammo, stone clump pickups, damage numbers, stun/knockback effects, XP, score, and level-up choices.
+- Three oases, one of them a trap: fetching from Mirage Oasis closes the pool shut and erupts a giant sandworm. Sun Oasis and Palm Oasis are safe.
+- Encounters are territorial: sand maws, dune raptors, buzzards only aggro when close; the giant sandworm erupts when you try to fetch from its trap oasis, then leashes if you escape, then leash, return to their zones, and calm down if you escape. Only a hidden random minority of identical-looking cacti shoot, and only in range. Roaming tornadoes pull or throw the board.
 - Optional mini missions: collect 3 sun shards, recover the Whisper Cave relic, give supplies to the stranded traveler, and pass through 3 wind rings.
 - Start screen, compact transparent corner HUD, slim compass, small minimap, quest tracker, pause, restart, death/respawn, and quest-complete state.
 - Performance-conscious instancing for rocks, cacti, dry grass, bones, and clouds; capped pixel ratio and resize handling.
@@ -77,5 +78,5 @@ The sync copies gameplay and strips the touch-control layer. Do not hand-edit sy
 - Add more water routes and camps so deliveries become a longer campaign.
 - Add sail/board upgrades tied to delivered water.
 - Add a second mimic variant and a buried ruin interior.
-- Tune monster spawn rates and catapult feel from playtests.
+- Tune monster spawn rates and shooting feel from playtests.
 - Add controller support only if it does not compromise the desktop mouse/keyboard design.

@@ -36,7 +36,8 @@ const WORLD_RADIUS = 205;
 const PLACES = {
   camp: { name: 'Wanderer Camp', x: 0, z: 72, r: 17, h: 3.2, color: '#ffd166' },
   sunOasis: { name: 'Sun Oasis', x: -58, z: -18, r: 20, h: 2.4, color: '#35c4e8' },
-  mirageOasis: { name: 'Mirage Oasis', x: 58, z: -42, r: 21, h: 2.7, color: '#5ee7ff' },
+  mirageOasis: { name: 'Mirage Oasis', x: 58, z: -42, r: 21, h: 2.7, color: '#5ee7ff', trap: true },
+  palmOasis: { name: 'Palm Oasis', x: -132, z: -38, r: 20, h: 2.5, color: '#35c4e8' },
   ruins: { name: 'Broken Crown Ruins', x: 4, z: -8, r: 23, h: 5.2, color: '#fff3cf' },
   boneField: { name: 'Bone Field', x: -38, z: 38, r: 22, h: 4.4, color: '#f4ead2' },
   watchtower: { name: 'Old Watchtower', x: 48, z: 34, r: 18, h: 7.2, color: '#ffb454' },
@@ -47,6 +48,12 @@ const PLACES = {
   hollowCave: { name: 'Hollow Cave', x: 16, z: -164, r: 25, h: 3.7, color: '#8ee8ff' },
   traveler: { name: 'Stranded Traveler', x: -104, z: 122, r: 18, h: 3.4, color: '#9dffb0' },
 };
+const OASES = [
+  { id: 'sunOasis', place: PLACES.sunOasis, trap: false },
+  { id: 'mirageOasis', place: PLACES.mirageOasis, trap: true },
+  { id: 'palmOasis', place: PLACES.palmOasis, trap: false },
+];
+const oasisVisuals = new Map();
 function terrainHeight(x, z) {
   const d = Math.hypot(x, z);
   const duneA = Math.sin(x * 0.055 + z * 0.021 + fbm(x * 0.018, z * 0.018) * 5.2) * 3.4;
@@ -410,6 +417,7 @@ function makePool(place, radius = 6.4) {
   rim.rotation.x = Math.PI / 2;
   rim.scale.z = 0.45;
   animated.push((t) => { pool.material.uniforms.time.value = t; });
+  oasisVisuals.set(place.name, { pool, rim, baseY: y + 0.16 });
   return pool;
 }
 
@@ -426,9 +434,9 @@ function buildLandmarks() {
   const campFlag = mesh(new THREE.PlaneGeometry(1.7, 1.05, 5, 3), new THREE.MeshStandardMaterial({ color: 0x15917b, side: THREE.DoubleSide, roughness: 0.9 }), camp.x + 4.42, groundY(camp.x + 3.5, camp.z - 4) + 4.75, camp.z - 4, scene);
   animated.push((t) => { campFlag.rotation.y = Math.sin(t * 3.2) * 0.22; });
 
-  for (const place of [PLACES.sunOasis, PLACES.mirageOasis]) {
-    makePool(place, place === PLACES.sunOasis ? 6.7 : 6.2);
-    const palmCount = place === PLACES.sunOasis ? 9 : 7;
+  for (const { place, trap } of OASES) {
+    makePool(place, trap ? 6.2 : 6.7);
+    const palmCount = trap ? 7 : 9;
     for (let i = 0; i < palmCount; i++) {
       const a = (i / palmCount) * Math.PI * 2 + rand(-0.22, 0.22);
       const r = rand(8.2, 12.5);
@@ -620,6 +628,10 @@ const player = {
   crashCd: 0,
   deadT: 0,
 };
+const SHOT_SPEED = 92;
+const FIRE_POT_SPEED = 72;
+const STONE_RELOAD = 0.31;
+const FIRE_POT_RELOAD = 0.72;
 const projectiles = [];
 const pickups = [];
 const burrowers = [];
@@ -917,6 +929,7 @@ function createPickups() {
     { x: 42, z: 58, type: 'stones' }, { x: -52, z: 62, type: 'fire' },
     { x: -30, z: 22, type: 'stones' }, { x: 104, z: 66, type: 'stones' }, { x: -116, z: 34, type: 'fire' },
     { x: 96, z: -72, type: 'stones' }, { x: -76, z: -118, type: 'stones' }, { x: 28, z: -128, type: 'fire' },
+    { x: 142, z: -54, type: 'stones' }, { x: -154, z: 104, type: 'stones' }, { x: 74, z: -142, type: 'stones' },
   ];
   for (const spot of spots) {
     const y = groundY(spot.x, spot.z);
@@ -1146,44 +1159,80 @@ function createBuzzards() {
 function createMimic() {
   const place = PLACES.mirageOasis;
   const y = groundY(place.x, place.z);
+
+  // Trap oasis jaws: a ring of sand slabs and teeth that visibly closes
+  // over the pool before the worm erupts.
+  const trapGroup = new THREE.Group();
+  trapGroup.position.set(place.x, y, place.z);
+  scene.add(trapGroup);
+  const jawMat = new THREE.MeshStandardMaterial({ color: 0x9a6a42, roughness: 1, flatShading: true });
+  const trapJaws = [];
+  for (let i = 0; i < 14; i++) {
+    const a = (i / 14) * Math.PI * 2;
+    const jaw = new THREE.Group();
+    jaw.position.set(Math.cos(a) * 6.4, 0.18, Math.sin(a) * 6.4);
+    jaw.rotation.y = -a + Math.PI / 2;
+    trapGroup.add(jaw);
+    const slab = mesh(new THREE.DodecahedronGeometry(1.55, 0), jawMat, 0, 0.25, 0, jaw);
+    slab.scale.set(1.15, 0.42, 1.65);
+    const tooth = cone(0.34, 1.7, materials.bone, 0, 0.75, -1.15, jaw, 7);
+    tooth.rotation.x = -0.9;
+    trapJaws.push({ jaw, angle: a });
+  }
+  trapGroup.visible = false;
+
   const group = new THREE.Group();
-  group.position.set(place.x, y - 3.4, place.z);
+  group.position.set(place.x, y - 24, place.z);
   scene.add(group);
-  const flesh = new THREE.MeshStandardMaterial({ color: 0x8e3b4f, roughness: 0.78 });
-  const darkFlesh = new THREE.MeshStandardMaterial({ color: 0x552338, roughness: 0.86 });
-  const body = sphere(5.8, flesh, 0, 1.1, 0, group, 28, 18);
-  body.scale.set(1.12, 0.48, 1.12);
-  const mouth = cylinder(4.65, 5.25, 1.15, darkFlesh, 0, 2.15, 0, group, 36);
-  mouth.scale.z = 1;
-  const tongue = sphere(2.7, new THREE.MeshStandardMaterial({ color: 0xd95d7a, roughness: 0.55 }), 0, 2.42, 0.5, group, 20, 13);
-  tongue.scale.set(1.05, 0.28, 1.25);
+  const flesh = new THREE.MeshStandardMaterial({ color: 0x8e3b4f, roughness: 0.78, flatShading: true });
+  const darkFlesh = new THREE.MeshStandardMaterial({ color: 0x552338, roughness: 0.86, flatShading: true });
+  const belly = new THREE.MeshStandardMaterial({ color: 0xd9a06b, roughness: 0.9, flatShading: true });
+  const segments = [];
+  // Towering segmented spine: about 19 units tall and 25 long, dwarfing the boat.
+  const spine = [
+    [0, 2.2, -11.5, 2.0], [0, 3.4, -8.6, 2.7], [0, 5.2, -5.8, 3.3],
+    [0, 7.6, -3.4, 3.8], [0, 10.4, -1.4, 4.15], [0, 13.2, 0.4, 4.35],
+    [0, 15.7, 2.2, 4.25],
+  ];
+  spine.forEach(([x, sy, z, r], i) => {
+    const seg = sphere(r, i % 2 ? belly : flesh, x, sy, z, group, 22, 15);
+    seg.scale.set(1, 0.92, 1.08);
+    segments.push(seg);
+    const ridge = cone(r * 0.24, r * 0.85, darkFlesh, x, sy + r * 0.92, z - r * 0.18, group, 7);
+    ridge.rotation.x = -0.35;
+  });
+  const head = sphere(4.35, flesh, 0, 16.4, 4.4, group, 26, 18);
+  head.scale.set(1, 0.94, 1.05);
+  const mouth = mesh(
+    new THREE.CircleGeometry(3.15, 36),
+    new THREE.MeshBasicMaterial({ color: 0x1b0712, side: THREE.DoubleSide }),
+    0, 16.35, 8.55, group,
+  );
+  mouth.castShadow = false;
+  const lip = mesh(new THREE.TorusGeometry(3.25, 0.52, 10, 40), darkFlesh, 0, 16.35, 8.62, group);
+  lip.castShadow = true;
+  const tongue = sphere(1.65, new THREE.MeshStandardMaterial({ color: 0xd95d7a, roughness: 0.55 }), 0, 15.45, 8.15, group, 18, 12);
+  tongue.scale.set(1.15, 0.34, 0.8);
   const teeth = [];
-  for (let i = 0; i < 34; i++) {
-    const a = (i / 34) * Math.PI * 2;
-    const tooth = cone(rand(0.24, 0.42), rand(1.15, 2.05), materials.bone, Math.cos(a) * 4.55, 3.05, Math.sin(a) * 4.55, group, 7);
-    tooth.rotation.z = Math.cos(a) * 0.34;
-    tooth.rotation.x = -Math.sin(a) * 0.34;
+  for (let i = 0; i < 30; i++) {
+    const a = (i / 30) * Math.PI * 2;
+    const tooth = cone(0.34, 1.75, materials.bone, Math.cos(a) * 2.95, 16.35 + Math.sin(a) * 2.95, 8.95, group, 7);
+    tooth.rotation.z = a + Math.PI / 2;
+    tooth.rotation.x = 0.18;
     teeth.push(tooth);
   }
   const eyes = [];
   for (const side of [-1, 1]) {
-    const stalk = cylinder(0.16, 0.24, 2.5, flesh, side * 2.7, 4.15, -2.4, group, 9);
-    stalk.rotation.z = side * -0.24;
-    const eye = sphere(0.62, new THREE.MeshStandardMaterial({ color: 0xfff3cf, roughness: 0.35 }), side * 3.05, 5.55, -2.4, group, 16, 12);
-    const pupil = sphere(0.24, new THREE.MeshBasicMaterial({ color: 0x1b1020 }), side * 3.05, 5.62, -1.86, group, 10, 8);
+    const eye = sphere(0.52, new THREE.MeshStandardMaterial({ color: 0xfff3cf, roughness: 0.35 }), side * 2.65, 19.15, 6.7, group, 16, 12);
+    const pupil = sphere(0.22, new THREE.MeshBasicMaterial({ color: 0x1b1020 }), side * 2.65, 19.2, 7.18, group, 10, 8);
     pupil.castShadow = false;
     eyes.push({ eye, pupil, side });
   }
-  for (let i = 0; i < 10; i++) {
-    const a = (i / 10) * Math.PI * 2;
-    const fin = cone(0.5, 2.2, darkFlesh, Math.cos(a) * 5.8, 1.35, Math.sin(a) * 5.8, group, 6);
-    fin.rotation.z = Math.cos(a) * 0.75;
-    fin.rotation.x = -Math.sin(a) * 0.75;
-  }
   mimic = {
-    type: 'mimic', name: 'Oasis Mimic', group, body, mouth, tongue, teeth, eyes,
+    type: 'mimic', name: 'Giant Sandworm', group, body: head, segments, mouth, tongue, teeth, eyes,
+    trapGroup, trapJaws,
     pos: group.position, home: new THREE.Vector3(place.x, y, place.z),
-    hp: 360, maxHp: 360, damage: 18, xp: 220, speed: 8.2, aggroRadius: 24, leashRadius: 68,
+    hp: 480, maxHp: 480, damage: 20, xp: 260, speed: 9.2, aggroRadius: 24, leashRadius: 68,
     state: 'dormant', stateT: 0, attackCd: 1.2, flashT: 0, stunT: 0, dead: false, deathT: 0,
     heading: 0, lungeT: 0, revealed: false,
   };
@@ -1224,8 +1273,8 @@ let cameraYaw = Math.PI;
 let cameraPitch = 0.34;
 let aimPoint = new THREE.Vector3(0, 5, 35);
 const raycaster = new THREE.Raycaster();
-let aimGuide = null;
 let aimMarker = null;
+let heldFire = null;
 
 function showToast(html, seconds = 4.2) {
   const toast = $('toast');
@@ -1244,8 +1293,8 @@ function questInfo() {
     case 0: return { title: 'The First Fetch', text: 'Sail to Sun Oasis, slow down, and fetch water.', target: PLACES.sunOasis, progress: `Water ${Math.round(player.water)}%` };
     case 1: return { title: 'Return to Camp', text: 'Carry the water back to Wanderer Camp.', target: PLACES.camp, progress: `Water ${Math.round(player.water)}%` };
     case 2: return { title: 'The Second Oasis', text: 'Fetch more water from Mirage Oasis. Watch the pool closely.', target: PLACES.mirageOasis, progress: 'Something feels wrong' };
-    case 3: return { title: 'It Has Teeth', text: 'Outrun the Oasis Mimic and break it with your catapult.', target: mimic?.pos || PLACES.mirageOasis, progress: mimic ? `Mimic health ${Math.max(0, Math.ceil(mimic.hp))}` : '' };
-    case 4: return { title: 'Real Water', text: 'The mimic is dead. Fetch clean water from the revealed pool.', target: PLACES.mirageOasis, progress: `Water ${Math.round(player.water)}%` };
+    case 3: return { title: 'Giant Sandworm', text: 'The trap oasis closed shut. Outrun the giant sandworm and shoot it down.', target: mimic?.pos || PLACES.mirageOasis, progress: mimic ? `Sandworm health ${Math.max(0, Math.ceil(mimic.hp))}` : '' };
+    case 4: return { title: 'Real Water', text: 'The sandworm is dead. Fetch clean water from the revealed pool.', target: PLACES.mirageOasis, progress: `Water ${Math.round(player.water)}%` };
     case 5: return { title: 'Bring It Home', text: 'Deliver the final water to Wanderer Camp.', target: PLACES.camp, progress: `Water ${Math.round(player.water)}%` };
     default: return { title: 'Free Wanderer', text: 'The camp is safe. Roam the dunes, hunt monsters, and chase tornado shortcuts.', target: null, progress: `Score ${state.score}` };
   }
@@ -1345,11 +1394,12 @@ function killMonster(monster) {
   monster.deathT = 0;
   monster.state = 'dead';
   state.kills++;
-  spawnParticles(monster.pos.clone().add(new THREE.Vector3(0, 1.5, 0)), monster.type === 'mimic' ? 130 : 55, monster.type === 'mimic' ? 0xff8c42 : 0xffd166, monster.type === 'mimic' ? 9 : 6, 1.05, -4.5);
+  spawnParticles(monster.pos.clone().add(new THREE.Vector3(0, monster.type === 'mimic' ? 8 : 1.5, 0)), monster.type === 'mimic' ? 220 : 55, monster.type === 'mimic' ? 0xff8c42 : 0xffd166, monster.type === 'mimic' ? 13 : 6, 1.25, -4.5);
   if (monster.bar) monster.bar.style.display = 'none';
   if (monster.type === 'mimic') {
     $('mimic-card').classList.add('hidden');
-    showToast('<strong>The Oasis Mimic collapses.</strong> Clean water bubbles up where its mouth was.', 5);
+    resetTrapOasis();
+    showToast('<strong>The giant sandworm collapses.</strong> Clean water bubbles up in the reopened oasis.', 5);
     audio.roar();
     if (state.questStage <= 3) setQuest(4);
   } else {
@@ -1395,28 +1445,15 @@ function getCatapultShot(firePot = false) {
   player.catapultArm.getWorldPosition(start);
   start.y += 1.15;
   const target = aimPoint.clone();
-  const flatDist = Math.hypot(target.x - start.x, target.z - start.z);
-  const flight = clamp(flatDist / (firePot ? 25 : 31), 0.42, 1.65);
-  const gravity = 22;
-  const vel = target.clone().sub(start).divideScalar(flight);
-  vel.y = (target.y - start.y + 0.5 * gravity * flight * flight) / flight;
-  const forward = new THREE.Vector3(Math.sin(player.heading), 0, Math.cos(player.heading));
-  vel.addScaledVector(forward, player.speed * 0.12);
-  return { start, target, vel, flight, gravity };
+  target.y = Math.max(target.y, groundY(target.x, target.z) + 1.05);
+  const speed = firePot ? FIRE_POT_SPEED : SHOT_SPEED;
+  const vel = target.clone().sub(start);
+  if (vel.lengthSq() < 0.001) vel.set(Math.sin(player.heading), 0, Math.cos(player.heading));
+  vel.normalize().multiplyScalar(speed);
+  return { start, target, vel, speed, gravity: 0 };
 }
-function createAimGuide() {
-  const count = 26;
-  const positions = new Float32Array(count * 3);
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  aimGuide = new THREE.Points(geo, new THREE.PointsMaterial({
-    color: 0xffd166, size: 0.34, sizeAttenuation: true, transparent: true, opacity: 0.92,
-    depthWrite: false, blending: THREE.AdditiveBlending,
-  }));
-  aimGuide.frustumCulled = false;
-  aimGuide.visible = false;
-  scene.add(aimGuide);
 
+function createAimMarker() {
   aimMarker = new THREE.Group();
   const ring = mesh(
     new THREE.TorusGeometry(1.05, 0.07, 8, 36),
@@ -1430,24 +1467,13 @@ function createAimGuide() {
   aimMarker.visible = false;
   scene.add(aimMarker);
 }
-function updateAimGuide() {
-  if (!aimGuide || !aimMarker) return;
+function updateAimMarker() {
+  if (!aimMarker) return;
   const visible = state.mode === 'playing';
-  aimGuide.visible = visible;
   aimMarker.visible = visible;
   if (!visible) return;
-  const shot = getCatapultShot(false);
-  const positions = aimGuide.geometry.attributes.position.array;
-  const count = positions.length / 3;
-  for (let i = 0; i < count; i++) {
-    const t = shot.flight * (i / (count - 1));
-    positions[i * 3] = shot.start.x + shot.vel.x * t;
-    positions[i * 3 + 1] = shot.start.y + shot.vel.y * t - 0.5 * shot.gravity * t * t;
-    positions[i * 3 + 2] = shot.start.z + shot.vel.z * t;
-  }
-  aimGuide.geometry.attributes.position.needsUpdate = true;
-  aimMarker.position.copy(shot.target);
-  aimMarker.position.y = groundY(shot.target.x, shot.target.z) + 0.22;
+  aimMarker.position.copy(aimPoint);
+  aimMarker.position.y = groundY(aimPoint.x, aimPoint.z) + 0.22;
   const pulse = 1 + Math.sin(state.time * 6) * 0.08;
   aimMarker.scale.setScalar(pulse);
 }
@@ -1464,8 +1490,8 @@ function fireCatapult(firePot = false) {
   }
   updateAim();
   if (firePot) player.firePots--; else player.stones--;
-  player.reload = firePot ? 0.92 : 0.54;
-  player.fireAnim = 0.32;
+  player.reload = firePot ? FIRE_POT_RELOAD : STONE_RELOAD;
+  player.fireAnim = 0.22;
   const { start, vel } = getCatapultShot(firePot);
   const meshObj = firePot
     ? cylinder(0.28, 0.38, 0.58, new THREE.MeshStandardMaterial({ color: 0xb84a39, emissive: 0xff5d1f, emissiveIntensity: 0.65, roughness: 0.65 }), start.x, start.y, start.z, scene, 11)
@@ -1476,7 +1502,7 @@ function fireCatapult(firePot = false) {
   }
   projectiles.push({
     mesh: meshObj, pos: meshObj.position, vel, hostile: false, firePot,
-    damage: (firePot ? 58 : 34) * player.damageMul, life: 3.2, radius: firePot ? 2.6 : 1.15,
+    damage: (firePot ? 58 : 30) * player.damageMul, life: 1.25, radius: firePot ? 2.6 : 1.15, straight: true,
   });
   spawnParticles(start, 12, 0xffe2a8, 2.4, 0.42, -2);
   audio.fire(firePot);
@@ -1501,8 +1527,11 @@ function explodeProjectile(projectile, hitPos) {
     audio.tone(92, 0.34, 'triangle', 0.2, -35);
     for (const monster of allMonsters()) {
       if (monster.dead || monster.state === 'dormant' || monster.state === 'hidden') continue;
-      const center = monster.pos.clone().add(new THREE.Vector3(0, monster.type === 'mimic' ? 2.6 : 1, 0));
-      if (center.distanceTo(hitPos) < projectile.radius + (monster.type === 'mimic' ? 4.6 : 1.2)) {
+      const centers = monster.type === 'mimic'
+        ? [monster.pos.clone().add(new THREE.Vector3(0, 7.5, 0)), monster.pos.clone().add(new THREE.Vector3(0, 16.4, 0))]
+        : [monster.pos.clone().add(new THREE.Vector3(0, 1, 0))];
+      const center = centers[0];
+      if (centers.some((candidate) => candidate.distanceTo(hitPos) < projectile.radius + (monster.type === 'mimic' ? 8.6 : 1.2))) {
         damageMonster(monster, projectile.damage, center, true);
       }
     }
@@ -1510,34 +1539,51 @@ function explodeProjectile(projectile, hitPos) {
     spawnParticles(hitPos, 18, 0xe8c48a, 3.6, 0.55, -5);
   }
 }
+function segmentPointDistance(a, b, point) {
+  const ab = b.clone().sub(a);
+  const lenSq = ab.lengthSq();
+  const t = lenSq ? clamp(point.clone().sub(a).dot(ab) / lenSq, 0, 1) : 0;
+  return a.clone().addScaledVector(ab, t).distanceTo(point);
+}
 function updateProjectiles(dt) {
   for (let i = projectiles.length - 1; i >= 0; i--) {
     const p = projectiles[i];
     p.life -= dt;
-    p.vel.y -= (p.hostile ? 7 : 22) * dt;
+    const prev = p.pos.clone();
+    if (p.hostile) p.vel.y -= 7 * dt; // Player shots are straight: no gravity.
     p.pos.addScaledVector(p.vel, dt);
     p.mesh.rotation.x += dt * 7;
     p.mesh.rotation.z += dt * 5;
     let remove = p.life <= 0;
     if (!p.hostile) {
       for (const monster of allMonsters()) {
-        if (monster.dead || monster.state === 'dormant' || monster.state === 'hidden') continue;
-        const center = monster.pos.clone().add(new THREE.Vector3(0, monster.type === 'mimic' ? 2.7 : (monster.type === 'raptor' || monster.type === 'buzzard') ? 0 : 1.05, 0));
-        const hitRadius = monster.type === 'mimic' ? 5.4 : (monster.type === 'raptor' || monster.type === 'buzzard') ? 1.65 : 1.55;
-        if (p.pos.distanceTo(center) < hitRadius) {
+        if (monster.dead || monster.state === 'dormant' || monster.state === 'hidden' || monster.state === 'closing') continue;
+        const centers = monster.type === 'mimic'
+          ? [monster.pos.clone().add(new THREE.Vector3(0, 7.5, 0)), monster.pos.clone().add(new THREE.Vector3(0, 16.4, 0))]
+          : [monster.pos.clone().add(new THREE.Vector3(0, (monster.type === 'raptor' || monster.type === 'buzzard') ? 0 : 1.05, 0))];
+        const hitRadius = monster.type === 'mimic' ? 8.6 : (monster.type === 'raptor' || monster.type === 'buzzard') ? 1.65 : 1.55;
+        if (centers.some((center) => segmentPointDistance(prev, p.pos, center) < hitRadius)) {
           if (p.firePot) explodeProjectile(p, p.pos.clone());
           else damageMonster(monster, p.damage, p.pos.clone(), false);
           remove = true;
           break;
         }
       }
-    } else if (p.pos.distanceTo(player.pos.clone().add(new THREE.Vector3(0, 1.25, 0))) < 1.25) {
+    } else if (segmentPointDistance(prev, p.pos, player.pos.clone().add(new THREE.Vector3(0, 1.25, 0))) < 1.25) {
       damagePlayer(p.damage, p.pos, 0.35);
       remove = true;
     }
-    if (!remove && p.pos.y <= groundY(p.pos.x, p.pos.z) + 0.18) {
-      explodeProjectile(p, p.pos.clone());
-      remove = true;
+    if (!remove) {
+      const steps = Math.max(1, Math.ceil(prev.distanceTo(p.pos) / 1.4));
+      for (let step = 1; step <= steps; step++) {
+        const sample = prev.clone().lerp(p.pos, step / steps);
+        if (sample.y <= groundY(sample.x, sample.z) + 0.18) {
+          p.pos.copy(sample);
+          explodeProjectile(p, sample.clone());
+          remove = true;
+          break;
+        }
+      }
     }
     if (remove) {
       scene.remove(p.mesh);
@@ -1551,11 +1597,12 @@ function nearestInteract() {
   const candidates = [];
   const campDist = Math.hypot(player.pos.x - PLACES.camp.x, player.pos.z - PLACES.camp.z);
   if (campDist < 10) candidates.push({ id: 'camp', dist: campDist, label: player.water > 35 ? 'Deliver water' : 'Rest and resupply' });
-  const sunDist = Math.hypot(player.pos.x - PLACES.sunOasis.x, player.pos.z - PLACES.sunOasis.z);
-  if (sunDist < 11) candidates.push({ id: 'sunOasis', dist: sunDist, label: player.speed > 8 ? 'Slow down to fetch water' : 'Fetch water' });
-  const mirageDist = Math.hypot(player.pos.x - PLACES.mirageOasis.x, player.pos.z - PLACES.mirageOasis.z);
-  if (mirageDist < 11.5 && (!mimic || mimic.state === 'dormant' || mimic.dead)) {
-    candidates.push({ id: 'mirageOasis', dist: mirageDist, label: mimic?.dead ? (player.speed > 8 ? 'Slow down to fetch water' : 'Fetch clean water') : (player.speed > 8 ? 'Slow down to fetch water' : 'Fetch water') });
+  for (const oasis of OASES) {
+    const dist = Math.hypot(player.pos.x - oasis.place.x, player.pos.z - oasis.place.z);
+    if (dist >= 11.5) continue;
+    if (oasis.trap && mimic && !mimic.dead && !['dormant', 'calm'].includes(mimic.state)) continue;
+    const label = player.speed > 8 ? 'Slow down to fetch water' : oasis.trap && mimic?.dead ? 'Fetch clean water' : 'Fetch water';
+    candidates.push({ id: oasis.id, dist, label });
   }
   for (const cave of caves) {
     const dist = Math.hypot(player.pos.x - cave.x, player.pos.z - cave.z);
@@ -1565,24 +1612,48 @@ function nearestInteract() {
   if (travelerDist < 10) candidates.push({ id: 'traveler', dist: travelerDist, label: miniMissions.traveler.complete ? 'Talk to traveler' : 'Give traveler supplies' });
   return candidates.sort((a, b) => a.dist - b.dist)[0] || null;
 }
+function setTrapOasisClosed(amount) {
+  const visual = oasisVisuals.get(PLACES.mirageOasis.name);
+  if (visual) {
+    const scale = Math.max(0.04, 1 - amount * 0.96);
+    visual.pool.scale.set(scale, scale, 1);
+    visual.pool.position.y = visual.baseY - amount * 0.55;
+    visual.rim.scale.set(1 - amount * 0.18, 1 - amount * 0.18, 0.45 + amount * 0.8);
+  }
+  if (mimic?.trapGroup) {
+    mimic.trapGroup.visible = amount > 0.01;
+    for (const { jaw, angle } of mimic.trapJaws) {
+      const radius = lerp(6.4, 1.15, amount);
+      jaw.position.set(Math.cos(angle) * radius, 0.18 + amount * 1.65, Math.sin(angle) * radius);
+      jaw.rotation.x = -amount * 0.72;
+    }
+  }
+}
+function resetTrapOasis() {
+  setTrapOasisClosed(0);
+  if (mimic?.trapGroup) mimic.trapGroup.visible = false;
+}
 function triggerMimic() {
-  if (!mimic || (mimic.state !== 'dormant' && mimic.state !== 'calm')) return;
-  const firstReveal = mimic.state === 'dormant';
-  mimic.state = firstReveal ? 'erupting' : 'chase';
+  if (!mimic || (mimic.state !== 'dormant' && mimic.state !== 'calm')) return false;
+  mimic.state = 'closing';
   mimic.stateT = 0;
   mimic.revealed = true;
-  mimic.group.visible = true;
+  mimic.group.visible = false;
+  mimic.pos.set(mimic.home.x, mimic.home.y - 24, mimic.home.z);
+  setTrapOasisClosed(0.02);
   $('mimic-card').classList.remove('hidden');
-  showToast(firstReveal ? '<strong>The oasis has teeth.</strong> Sail. Dodge. Catapult it.' : '<strong>The mimic wakes again.</strong> Break it or escape its zone.', 5);
-  showLocation('Oasis Mimic');
-  spawnParticles(mimic.home.clone().add(new THREE.Vector3(0, 1, 0)), 150, 0xe8c48a, 10, 1.15, -5, 1.1);
+  showToast('<strong>The oasis closes shut.</strong> Something huge is under the pool.', 4.5);
+  showLocation('Trap Oasis');
+  spawnParticles(mimic.home.clone().add(new THREE.Vector3(0, 1, 0)), 130, 0xe8c48a, 9, 1, -5, 1);
   spawnParticles(mimic.home.clone().add(new THREE.Vector3(0, 2, 0)), 70, 0x5ee7ff, 7, 0.9, -7, 1);
-  state.shake = 0.75;
+  state.shake = 0.85;
   audio.roar();
   audio.splash();
   if (state.questStage <= 2) setQuest(3);
   updateHud();
+  return true;
 }
+
 function interact() {
   const target = nearestInteract();
   if (!target) return;
@@ -1619,24 +1690,17 @@ function interact() {
       audio.quest();
     }
   }
-  if (target.id === 'sunOasis') {
+  const oasis = OASES.find((entry) => entry.id === target.id);
+  if (oasis) {
     if (player.speed > 8) { showToast('Too fast. Hold S to brake, then press E at the water edge.', 3); return; }
+    if (oasis.trap && !mimic?.dead) { triggerMimic(); return; }
     player.water = 100;
-    healPlayer(32);
-    spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 1, 0)), 55, 0x5ee7ff, 4.5, 0.85, -6, 1);
+    healPlayer(oasis.id === 'sunOasis' ? 32 : 24);
+    spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 1, 0)), 60, 0x5ee7ff, 4.5, 0.85, -6, 1);
     audio.splash();
-    if (state.questStage === 0) setQuest(1);
-    showToast('<strong>Water skins full.</strong> Return to Wanderer Camp.', 4);
-  }
-  if (target.id === 'mirageOasis') {
-    if (!mimic?.dead) { triggerMimic(); return; }
-    if (player.speed > 8) { showToast('Too fast. Hold S to brake, then press E at the water edge.', 3); return; }
-    player.water = 100;
-    healPlayer(22);
-    spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 1, 0)), 65, 0x5ee7ff, 5, 0.9, -6, 1);
-    audio.splash();
-    if (state.questStage === 4) setQuest(5);
-    showToast('<strong>Clean water secured.</strong> Bring it home.', 4);
+    if (oasis.id === 'sunOasis' && state.questStage === 0) setQuest(1);
+    if (oasis.trap && state.questStage === 4) setQuest(5);
+    showToast(oasis.trap ? '<strong>Clean water secured.</strong> Bring it home.' : `<strong>Water skins full at ${oasis.place.name}.</strong>`, 4);
   }
   if (target.id.startsWith('cave:')) {
     const cave = caves.find((c) => `cave:${c.id}` === target.id);
@@ -1793,7 +1857,7 @@ function updateEnemyBars() {
     const active = !monster.dead && monster.state !== 'dormant' && monster.state !== 'hidden';
     const dist = monster.pos.distanceTo(player.pos);
     if (!active || dist > 58) { monster.bar.style.display = 'none'; continue; }
-    const projected = monster.pos.clone().add(new THREE.Vector3(0, (monster.type === 'raptor' || monster.type === 'buzzard') ? 1.4 : 3.1, 0)).project(camera);
+    const projected = monster.pos.clone().add(new THREE.Vector3(0, monster.type === 'mimic' ? 20.5 : monster.type === 'raptor' || monster.type === 'buzzard' ? 1.4 : 3.1, 0)).project(camera);
     if (projected.z > 1 || projected.x < -1.05 || projected.x > 1.05 || projected.y < -1.05 || projected.y > 1.05) {
       monster.bar.style.display = 'none'; continue;
     }
@@ -1808,6 +1872,8 @@ function updateEnemyBars() {
 let sprayAccumulator = 0;
 function updatePlayer(dt) {
   player.reload = Math.max(0, player.reload - dt);
+  if (heldFire !== null) fireCatapult(heldFire === 'pot');
+  else if (keys.has('Space')) fireCatapult(false);
   player.dashCd = Math.max(0, player.dashCd - dt);
   player.dashT = Math.max(0, player.dashT - dt);
   player.invulnT = Math.max(0, player.invulnT - dt);
@@ -1938,7 +2004,7 @@ function updatePlayer(dt) {
   player.legR.rotation.x = 0.34 - player.steer * 0.16;
 
   updateAim();
-  updateAimGuide();
+  updateAimMarker();
   const aimLocal = Math.atan2(aimPoint.x - player.pos.x, aimPoint.z - player.pos.z) - player.heading;
   player.catapult.rotation.y = angleLerp(player.catapult.rotation.y, aimLocal, 1 - Math.pow(0.0001, dt));
   const armTarget = player.fireAnim > 0 ? -0.72 + (0.32 - player.fireAnim) * 4.2 : 0.72;
@@ -1974,14 +2040,11 @@ function updatePlayer(dt) {
     $('interact-text').textContent = interactTarget.label;
   } else $('interact-prompt').classList.add('hidden');
 
-  if (mimic?.state === 'dormant' && Math.hypot(player.pos.x - PLACES.mirageOasis.x, player.pos.z - PLACES.mirageOasis.z) < 8.6 && Math.abs(player.speed) < 8) {
-    triggerMimic();
-  }
   for (const place of Object.values(PLACES)) {
     if (!state.discovered.has(place.name) && Math.hypot(player.pos.x - place.x, player.pos.z - place.z) < place.r + 5) {
       state.discovered.add(place.name);
       showLocation(place.name);
-      if (place.name === 'Mirage Oasis' && mimic?.state === 'dormant') showToast('The water is perfectly still. No birds. No ripples from fish.', 4);
+      if (place.name === 'Mirage Oasis' && mimic?.state === 'dormant') showToast('The water is perfectly still. About one oasis in three is a trap.', 4);
     }
   }
 }
@@ -2194,7 +2257,7 @@ function updateMimic(dt) {
   mimic.lungeT = Math.max(0, mimic.lungeT - dt);
   if (mimic.dead) {
     mimic.deathT += dt;
-    mimic.pos.y -= dt * 1.15;
+    mimic.pos.y -= dt * 2.2;
     mimic.group.rotation.z = Math.sin(mimic.deathT * 2) * 0.06;
     if (mimic.deathT > 3.2) mimic.group.visible = false;
     return;
@@ -2202,33 +2265,51 @@ function updateMimic(dt) {
   if (mimic.state === 'dormant') return;
   mimic.stateT += dt;
   const ground = groundY(mimic.pos.x, mimic.pos.z);
-  if (mimic.state === 'erupting') {
-    mimic.pos.y = lerp(mimic.home.y - 3.4, ground + 0.15, smoothstep(0, 1.15, mimic.stateT));
-    if (Math.random() < dt * 24) spawnParticles(mimic.pos.clone().add(new THREE.Vector3(rand(-4, 4), 1, rand(-4, 4))), 8, 0xe8c48a, 5, 0.7, -5);
-    if (mimic.stateT >= 1.15) mimic.state = 'chase';
+  if (mimic.state === 'closing') {
+    const amount = smoothstep(0, 0.9, mimic.stateT);
+    setTrapOasisClosed(amount);
+    state.shake = Math.max(state.shake, 0.28 + amount * 0.45);
+    if (Math.random() < dt * 30) spawnParticles(mimic.home.clone().add(new THREE.Vector3(rand(-6, 6), 1, rand(-6, 6))), 9, 0xe8c48a, 6, 0.75, -5);
+    if (mimic.stateT >= 0.9) {
+      mimic.state = 'erupting';
+      mimic.stateT = 0;
+      mimic.group.visible = true;
+      mimic.heading = Math.atan2(player.pos.x - mimic.home.x, player.pos.z - mimic.home.z);
+      showToast('<strong>Giant sandworm.</strong> Sail. Dodge. Shoot it straight.', 5);
+      showLocation('Giant Sandworm');
+      audio.roar();
+    }
+  } else if (mimic.state === 'erupting') {
+    const amount = smoothstep(0, 1.45, mimic.stateT);
+    mimic.pos.y = lerp(mimic.home.y - 24, ground + 0.12, amount);
+    state.shake = Math.max(state.shake, 0.55);
+    if (Math.random() < dt * 42) spawnParticles(mimic.pos.clone().add(new THREE.Vector3(rand(-6, 6), 2, rand(-6, 6))), 12, 0xe8c48a, 8, 0.9, -5);
+    if (mimic.stateT >= 1.45) mimic.state = 'chase';
   } else if (mimic.state === 'return') {
     const desired = Math.atan2(mimic.home.x - mimic.pos.x, mimic.home.z - mimic.pos.z);
     mimic.heading = angleLerp(mimic.heading, desired, 1 - Math.pow(0.025, dt));
-    mimic.pos.x += Math.sin(mimic.heading) * mimic.speed * 0.78 * dt;
-    mimic.pos.z += Math.cos(mimic.heading) * mimic.speed * 0.78 * dt;
+    mimic.pos.x += Math.sin(mimic.heading) * mimic.speed * 0.82 * dt;
+    mimic.pos.z += Math.cos(mimic.heading) * mimic.speed * 0.82 * dt;
     mimic.pos.y = groundY(mimic.pos.x, mimic.pos.z) + 0.12;
     if (Math.hypot(mimic.pos.x - mimic.home.x, mimic.pos.z - mimic.home.z) < 3) {
       mimic.state = 'calm';
       mimic.stateT = 0;
-      mimic.hp = Math.min(mimic.maxHp, mimic.hp + 45);
-      showToast('<strong>The mimic settles back into its oasis.</strong>', 3);
+      mimic.hp = Math.min(mimic.maxHp, mimic.hp + 60);
+      mimic.group.visible = false;
+      resetTrapOasis();
+      showToast('<strong>The sandworm sinks back under Mirage Oasis.</strong>', 3);
     }
   } else if (mimic.state === 'calm') {
-    mimic.pos.lerp(new THREE.Vector3(mimic.home.x, mimic.home.y + 0.1, mimic.home.z), 1 - Math.pow(0.01, dt));
+    mimic.pos.set(mimic.home.x, mimic.home.y - 24, mimic.home.z);
+    mimic.group.visible = false;
     mimic.hp = Math.min(mimic.maxHp, mimic.hp + dt * 3);
-    if (state.mode === 'playing' && mimic.pos.distanceTo(player.pos) < mimic.aggroRadius) triggerMimic();
   } else if (mimic.state === 'chase') {
     const dist = mimic.pos.distanceTo(player.pos);
     const homeDist = Math.hypot(mimic.pos.x - mimic.home.x, mimic.pos.z - mimic.home.z);
     if (dist > mimic.leashRadius || homeDist > 62) {
       mimic.state = 'return';
       mimic.stateT = 0;
-      showToast('<strong>You escaped the mimic zone.</strong> It is returning to Mirage Oasis.', 3.4);
+      showToast('<strong>You escaped the sandworm zone.</strong> It is returning to Mirage Oasis.', 3.4);
     }
     const target = player.pos.clone().add(new THREE.Vector3(Math.sin(player.heading), 0, Math.cos(player.heading)).multiplyScalar(clamp(player.speed * 0.28, 0, 6)));
     const desired = Math.atan2(target.x - mimic.pos.x, target.z - mimic.pos.z);
@@ -2237,37 +2318,45 @@ function updateMimic(dt) {
     if (mimic.lungeT > 0) speed *= 1.72;
     mimic.pos.x += Math.sin(mimic.heading) * speed * dt;
     mimic.pos.z += Math.cos(mimic.heading) * speed * dt;
-    mimic.pos.y = groundY(mimic.pos.x, mimic.pos.z) + 0.12 + Math.abs(Math.sin(state.time * 4.6)) * 0.34;
-    if (dist > 10 && dist < 19 && mimic.attackCd <= 0 && Math.random() < dt * 0.65) {
+    mimic.pos.y = groundY(mimic.pos.x, mimic.pos.z) + 0.12 + Math.abs(Math.sin(state.time * 4.6)) * 0.45;
+    if (dist > 13 && dist < 24 && mimic.attackCd <= 0 && Math.random() < dt * 0.65) {
       mimic.lungeT = 0.72;
       mimic.attackCd = 2.7;
       audio.roar();
-      showToast('<strong>The mimic lunges.</strong> Dash sideways.', 2.2);
+      showToast('<strong>The sandworm lunges.</strong> Dash sideways.', 2.2);
     }
-    if (dist < 6.8 && mimic.attackCd <= 0.4) {
+    if (dist < 9.5 && mimic.attackCd <= 0.4) {
       mimic.attackCd = 1.65;
-      damagePlayer(mimic.damage, mimic.pos, 2.1);
-      spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 1, 0)), 42, 0xe8c48a, 6, 0.75, -5);
+      damagePlayer(mimic.damage, mimic.pos, 2.4);
+      spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 1, 0)), 55, 0xe8c48a, 7, 0.8, -5);
     }
-    if (Math.random() < dt * 18) {
-      const back = mimic.pos.clone().add(new THREE.Vector3(rand(-4, 4), 0.5, rand(-4, 4)));
-      spawnParticles(back, 5, 0xe8c48a, 4, 0.65, -4);
+    if (Math.random() < dt * 24) {
+      const back = mimic.pos.clone().add(new THREE.Vector3(rand(-6, 6), 0.5, rand(-6, 6)));
+      spawnParticles(back, 7, 0xe8c48a, 5, 0.7, -4);
     }
   }
   mimic.group.rotation.y = mimic.heading;
-  mimic.group.scale.setScalar(mimic.flashT > 0 ? 1.045 : 1);
+  mimic.group.scale.setScalar(mimic.flashT > 0 ? 1.025 : 1);
   const chomp = 0.5 + Math.sin(state.time * (mimic.lungeT > 0 ? 13 : 6.5)) * 0.5;
-  mimic.mouth.scale.y = 0.82 + chomp * 0.42;
-  mimic.tongue.position.z = 0.5 + chomp * 0.85;
-  mimic.tongue.scale.z = 1.1 + chomp * 0.45;
-  mimic.teeth.forEach((tooth, i) => { tooth.position.y = 2.82 + chomp * 0.48 + Math.sin(state.time * 7 + i) * 0.05; });
+  mimic.mouth.scale.setScalar(0.92 + chomp * 0.16);
+  mimic.tongue.position.z = 7.85 + chomp * 0.55;
+  mimic.teeth.forEach((tooth, i) => {
+    const a = (i / mimic.teeth.length) * Math.PI * 2;
+    const radius = 2.78 + chomp * 0.28;
+    tooth.position.x = Math.cos(a) * radius;
+    tooth.position.y = 16.35 + Math.sin(a) * radius;
+  });
+  mimic.segments.forEach((seg, i) => {
+    seg.position.x = Math.sin(state.time * 3.4 - i * 0.75) * 0.22;
+  });
   mimic.eyes.forEach(({ pupil, side }) => {
     const local = player.pos.clone().sub(mimic.pos);
-    pupil.position.x = side * 3.05 + clamp(local.x * 0.012, -0.22, 0.22);
-    pupil.position.y = 5.62 + clamp((player.pos.y - mimic.pos.y) * 0.01, -0.16, 0.22);
+    pupil.position.x = side * 2.65 + clamp(local.x * 0.012, -0.22, 0.22);
+    pupil.position.y = 19.2 + clamp((player.pos.y - mimic.pos.y) * 0.01, -0.16, 0.22);
   });
   updateHud();
 }
+
 function updateTornadoes(dt) {
   for (const tornado of tornadoes) {
     tornado.throwCd = Math.max(0, tornado.throwCd - dt);
@@ -2439,7 +2528,7 @@ window.addEventListener('keydown', (event) => {
   }
 });
 window.addEventListener('keyup', (event) => keys.delete(event.code));
-window.addEventListener('blur', () => keys.clear());
+window.addEventListener('blur', () => { keys.clear(); heldFire = null; });
 window.addEventListener('mousemove', (event) => {
   mouse.x = event.clientX;
   mouse.y = event.clientY;
@@ -2452,8 +2541,11 @@ window.addEventListener('mousedown', (event) => {
   if (event.target.closest('button')) return;
   mouse.x = event.clientX;
   mouse.y = event.clientY;
-  if (event.button === 0) fireCatapult(false);
-  if (event.button === 2) fireCatapult(true);
+  if (event.button === 0) { heldFire = 'stone'; fireCatapult(false); }
+  if (event.button === 2) { heldFire = 'pot'; fireCatapult(true); }
+});
+window.addEventListener('mouseup', (event) => {
+  if ((event.button === 0 && heldFire === 'stone') || (event.button === 2 && heldFire === 'pot')) heldFire = null;
 });
 window.addEventListener('contextmenu', (event) => event.preventDefault());
 $('start-button').addEventListener('click', startGame);
@@ -2558,7 +2650,7 @@ function init() {
   buildLandmarks();
   buildParticles();
   createPlayer();
-  createAimGuide();
+  createAimMarker();
   resizeRenderer();
   makeObjectiveMarker();
   createPickups();
@@ -2603,7 +2695,9 @@ function init() {
     state, player, mimic, projectiles, burrowers, raptors, buzzards, caves, cacti, miniMissions, tornadoes,
     worldRadius: WORLD_RADIUS, places: PLACES,
     startGame, fireCatapult, triggerMimic, questInfo, interact, simulate,
-    getAim: () => ({ point: aimPoint.toArray(), guideVisible: !!aimGuide?.visible, markerVisible: !!aimMarker?.visible }),
+    getAim: () => ({ point: aimPoint.toArray(), guideVisible: false, markerVisible: !!aimMarker?.visible }),
+    shooting: { stoneSpeed: SHOT_SPEED, firePotSpeed: FIRE_POT_SPEED, stoneReload: STONE_RELOAD, firePotReload: FIRE_POT_RELOAD, gravity: 0 },
+    oases: OASES.map((oasis) => ({ id: oasis.id, name: oasis.place.name, trap: oasis.trap, x: oasis.place.x, z: oasis.place.z })),
     getCameraYaw: () => cameraYaw,
     cactusSummary: () => ({ total: cacti.length, shooters: cacti.filter((c) => c.shooter).length, range: 22 }),
   };

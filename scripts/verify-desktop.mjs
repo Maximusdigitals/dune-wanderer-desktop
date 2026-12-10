@@ -82,7 +82,13 @@ const results = {};
   const afterFire = await page.evaluate(() => ({
     stones: window.__DUNE_WANDERER__.player.stones,
     aim: window.__DUNE_WANDERER__.getAim(),
+    shooting: window.__DUNE_WANDERER__.shooting,
+    projectile: window.__DUNE_WANDERER__.projectiles.filter((p) => !p.hostile).at(-1)?.vel.toArray(),
   }));
+  await page.mouse.down({ button: 'left' });
+  await page.waitForFunction((stones) => window.__DUNE_WANDERER__.player.stones <= stones - 2, afterFire.stones, { timeout: 30000 });
+  await page.mouse.up({ button: 'left' });
+  const afterHoldFire = await page.evaluate(() => ({ stones: window.__DUNE_WANDERER__.player.stones }));
 
   // Quest interaction: fetch at Sun Oasis, deliver at camp.
   await page.evaluate(() => {
@@ -136,7 +142,7 @@ const results = {};
     return { viewport: { width: innerWidth, height: innerHeight }, rects, centerCoveredBy, outside };
   });
 
-  results.desktop = { before, sailing, steered, braked, aimBeforeFire, afterFire, fetched, delivered, hud, errors };
+  results.desktop = { before, sailing, steered, braked, aimBeforeFire, afterFire, afterHoldFire, fetched, delivered, hud, errors };
   await page.close();
 }
 
@@ -183,8 +189,10 @@ const moved = Math.hypot(d.sailing.pos[0] - d.before.pos[0], d.sailing.pos[2] - 
 if (!(moved > 3)) failures.push(`boat did not move enough under W: ${moved}`);
 if (!(Math.abs(d.steered.heading - d.sailing.heading) > 0.25)) failures.push('D steering did not change heading enough');
 if (!(Math.abs(d.braked.speed) < Math.abs(d.steered.speed) * 0.55)) failures.push(`S braking did not slow boat enough: ${d.steered.speed} -> ${d.braked.speed}`);
-if (!d.aimBeforeFire.guideVisible || !d.aimBeforeFire.markerVisible) failures.push('aim guide/marker not visible');
+if (d.aimBeforeFire.guideVisible || !d.aimBeforeFire.markerVisible) failures.push('aim curve should be hidden and marker visible');
 if (!(d.afterFire.stones === d.before.stones - 1)) failures.push('mouse click did not consume one stone');
+if (!(d.afterHoldFire.stones <= d.afterFire.stones - 2)) failures.push('holding mouse did not rapid fire');
+if (d.afterFire.shooting.stoneReload !== 0.31 || d.afterFire.shooting.gravity !== 0) failures.push('shooting rate/gravity constants wrong');
 if (d.fetched.water !== 100 || d.fetched.quest !== 1) failures.push('fetch water quest step failed');
 if (d.delivered.water !== 0 || d.delivered.quest !== 2) failures.push('deliver water quest step failed');
 if (d.hud.centerCoveredBy.length) failures.push(`HUD covers center: ${d.hud.centerCoveredBy.join(', ')}`);
