@@ -1,0 +1,20 @@
+{
+  "build": {
+    "command": "npm run build",
+    "output": "dist"
+  },
+  "controls": [
+    "keyboard",
+    "mouse"
+  ],
+  "description": "Dune Wanderer is a small open-world action RPG in the desert. You are a sandman surfing rolling dunes on a board with a sail and a small catapult. Take quests from Keeper Sef, fetch water from oases, earn XP, level up your sail, board and weapon, collect relics, and deliver water to camp. One of the three oases is a trap. Fetching there closes the pool shut and a giant sandworm bursts out and chases you. Explore sand caves, dodge buzzards and hidden shooter cacti, finish side missions, fight back with straight rapid shots, and bring the water home. Controls: hold W to sail, A and D to steer, S to brake. Aim with the mouse, click or hold to fire straight shots, E to talk, fetch or deliver, Q for the quest log.",
+  "genre": "rpg",
+  "kind": "game",
+  "players": "single",
+  "requires": {
+    "desktopOnly": true,
+    "renderer": "webgl"
+  },
+  "tagline": "Surf the dunes, fetch the water, outrun the sandworm.",
+  "title": "Dune Wanderer"
+}

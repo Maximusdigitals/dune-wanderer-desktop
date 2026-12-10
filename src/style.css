@@ -49,6 +49,8 @@ button { font: inherit; }
 .bar.water > div { width: 0%; background: linear-gradient(90deg, #1287c9, #5ee7ff); box-shadow: 0 0 12px rgba(53,196,232,0.65); }
 .bar.xp { height: 3px; margin-top: 6px; border: 0; background: rgba(255,255,255,0.16); }
 .bar.xp > div { width: 0%; background: linear-gradient(90deg, #ffd166, #ff8c42); }
+#stat-row { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 8px; margin-top: 6px; color: var(--muted); font-size: 9.5px; white-space: nowrap; }
+#stat-row strong { color: #fff; }
 #ammo-row { display: flex; justify-content: space-between; gap: 8px; margin-top: 6px; color: var(--muted); font-size: 10.5px; }
 #ammo-row strong { color: #fff; }
 #compass { position: absolute; top: var(--safe-top); left: 50%; width: min(280px, 30vw); height: 26px; transform: translateX(-50%); overflow: hidden; border-radius: 999px; }
@@ -63,6 +65,16 @@ button { font: inherit; }
 #quest-card h2 { margin: 3px 0 4px; font-family: Georgia, "Times New Roman", serif; font-size: 17px; font-weight: 600; line-height: 1.1; }
 #quest-card p { margin: 0; font-size: 11.5px; line-height: 1.35; }
 #quest-progress { margin-top: 5px; color: var(--gold); font-size: 10.5px; font-weight: 850; }
+#quest-log { position: absolute; top: calc(var(--safe-top) + 126px); right: var(--safe-right); width: min(310px, 42vw); max-height: calc(100dvh - 250px); overflow: auto; padding: 11px 13px; pointer-events: none; }
+.quest-log-head { display: flex; justify-content: space-between; align-items: start; }
+#quest-log h2 { margin: 2px 0 6px; font-family: Georgia, serif; font-size: 22px; line-height: 1; }
+#quest-log h3 { margin: 10px 0 4px; color: var(--gold); font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; }
+#quest-log-stats { color: #fff3d6; font-size: 11.5px; line-height: 1.45; }
+.quest-entry { display: flex; gap: 7px; padding: 3px 0; color: var(--muted); font-size: 11.5px; line-height: 1.3; }
+.quest-entry strong { color: #fff; }
+.quest-entry.active { color: #fff3d6; }
+.quest-entry.done { opacity: 0.72; }
+.quest-mark { color: var(--gold); font-weight: 950; }
 #speed-card { position: absolute; left: var(--safe-left); bottom: var(--safe-bottom); min-width: 96px; padding: 7px 10px; }
 #speed-card > div:first-child { font-family: Georgia, serif; font-size: 25px; line-height: 1; }
 #speed-card small { font-family: Inter, sans-serif; font-size: 9px; color: var(--muted); margin-left: 4px; text-transform: uppercase; letter-spacing: 0.1em; }

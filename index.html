@@ -28,6 +28,7 @@
           <div class="bar-label"><span>Water carried</span><span id="water-text">0%</span></div>
           <div class="bar water"><div id="water-fill"></div></div>
           <div class="bar xp"><div id="xp-fill"></div></div>
+          <div id="stat-row" aria-label="Character stats"><span>Sail <strong id="stat-sail">24</strong></span><span>Handling <strong id="stat-handling">100%</strong></span><span>Weapon <strong id="stat-weapon">30</strong></span><span>Water cap <strong id="stat-water-cap">100</strong></span></div>
           <div id="ammo-row">
             <span>● Stones <strong id="stone-count">18</strong></span>
             <span>◆ Fire pots <strong id="fire-count">4</strong></span>
@@ -36,6 +37,7 @@
 
         <div id="compass" class="panel"><div id="compass-track"></div><div id="compass-center"></div></div>
 
+        <aside id="quest-log" class="panel hidden" aria-label="Quest log and character sheet"><div class="quest-log-head"><div><div class="eyebrow gold">Character sheet</div><h2>Quest Log</h2></div><span class="key">Q</span></div><div id="quest-log-stats"></div><h3>Main quest</h3><div id="quest-log-main"></div><h3>Side missions</h3><div id="quest-log-side"></div><h3>Relics</h3><div id="quest-log-relics"></div></aside>
         <aside id="quest-card" class="panel">
           <div class="eyebrow">Water mission</div>
           <h2 id="quest-title">The First Fetch</h2>
@@ -58,18 +60,18 @@
         <div id="location-label"></div>
         <div id="interact-prompt" class="hidden"><span class="key">E</span><span id="interact-text">Fetch water</span></div>
         <div id="toast" class="hidden"></div>
-        <div id="controls-hint"><b>W</b> sail &nbsp; <b>A/D</b> steer &nbsp; <b>S</b> brake &nbsp; <b>Mouse</b> aim &nbsp; <b>Click / hold</b> rapid fire &nbsp; <b>E</b> interact</div>
+        <div id="controls-hint"><b>W</b> sail &nbsp; <b>A/D</b> steer &nbsp; <b>S</b> brake &nbsp; <b>Mouse</b> aim &nbsp; <b>Click / hold</b> rapid fire &nbsp; <b>E</b> interact &nbsp; <b>Q</b> quest log</div>
         <div id="enemy-bars"></div>
         <div id="damage-numbers"></div>
       </section>
 
       <section id="start-screen" class="overlay">
         <div class="start-copy">
-          <div class="eyebrow gold">Open-world desert action</div>
+          <div class="eyebrow gold">Open-world desert action RPG</div>
           <h1>DUNE<br />WANDERER</h1>
-          <p class="tagline">Surf the dunes on a wind sail. Fetch water from the oases. Trust none of them.</p>
+          <p class="tagline">Surf the dunes on a wind sail. Level up, collect relics, fetch water, and trust none of the oases.</p>
           <button id="start-button" class="primary-button">Catch the wind</button>
-          <p class="start-note">Hold W to sail. Steer with A and D. Some oases are hungry.</p>
+          <p class="start-note">First quest: follow the gold marker to Sun Oasis. Hold W to sail, A and D to steer, S to brake, E to fetch.</p>
         </div>
         <div class="controls-card panel">
           <h2>Controls</h2>
@@ -78,7 +80,7 @@
             <span><b>S</b> Brake</span><span><b>Mouse</b> Move aim point</span>
             <span><b>Click / hold</b> Rapid straight stones</span><span><b>Right click / hold</b> Fire pot</span>
             <span><b>Shift</b> Gust dash</span><span><b>E</b> Fetch / deliver</span>
-            <span><b>Esc</b> Pause</span><span><b>M</b> Mute</span>
+            <span><b>Q</b> Quest log and stats</span><span><b>Esc</b> Pause</span><span><b>M</b> Mute</span>
           </div>
           <div class="warning">Slow down near water to fetch it. If the pool grows teeth, run.</div>
         </div>
@@ -91,7 +93,7 @@
           <p>Resume the crossing, or restart the water mission.</p>
           <button id="resume-button" class="primary-button">Resume</button>
           <button id="restart-button" class="secondary-button">Restart</button>
-          <div class="mini-controls">A/D steer · W boost · S brake · Mouse aim · Click or hold fire · Shift gust dash · E interact</div>
+          <div class="mini-controls">A/D steer · W boost · S brake · Mouse aim · Click or hold fire · Shift gust dash · E interact · Q quest log</div>
         </div>
       </section>
 
@@ -100,9 +102,9 @@
           <div class="eyebrow gold">Level up</div>
           <h2>Choose a desert gift</h2>
           <div class="choice-grid">
-            <button class="choice" data-choice="sail"><span>1</span><strong>Broader Sail</strong><small>More speed and stronger gust dash</small></button>
-            <button class="choice" data-choice="hull"><span>2</span><strong>Ironwood Hull</strong><small>+30 max health and repair</small></button>
-            <button class="choice" data-choice="catapult"><span>3</span><strong>Heavy Counterweight</strong><small>+30% catapult damage</small></button>
+            <button class="choice" data-choice="sail"><span>1</span><strong>Broader Sail</strong><small id="choice-sail-text">Sail speed and handling up</small></button>
+            <button class="choice" data-choice="hull"><span>2</span><strong>Ironwood Board</strong><small id="choice-hull-text">Health, handling, and water capacity up</small></button>
+            <button class="choice" data-choice="catapult"><span>3</span><strong>Heavy Counterweight</strong><small id="choice-weapon-text">Weapon damage up</small></button>
           </div>
         </div>
       </section>
@@ -120,7 +122,7 @@
         <div class="menu-card panel">
           <div class="eyebrow gold">Mission complete</div>
           <h2>The camp drinks tonight</h2>
-          <p id="complete-stats"></p>
+          <p id="complete-reward"></p><p id="complete-stats"></p>
           <button id="continue-button" class="primary-button">Keep roaming</button>
           <button id="complete-restart-button" class="secondary-button">Restart mission</button>
         </div>

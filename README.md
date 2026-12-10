@@ -31,7 +31,8 @@ The production build is a static Vite site in `dist/`.
 - **Left click / hold or Space / hold:** rapid straight stone shots, one-two rhythm
 - **Right click / hold:** straight fire-pot shots
 - **Shift:** gust dash / dodge
-- **E:** fetch water, deliver water, rest and resupply
+- **E:** fetch water, deliver water, talk to Keeper Sef, rest and resupply
+- **Q:** quest log and character sheet with stats, side missions, and relics
 - **Esc:** pause
 - **M:** mute
 
@@ -44,11 +45,12 @@ Release **W** to coast. Hold **S** to brake near an oasis, then press **E** to f
 - Sand-sail movement with steering tilt, slope acceleration, wind gusts, braking, gust dash, airtime off crests, landing feedback, crashes, and sand spray.
 - Water quest chain: fetch from Sun Oasis, deliver to camp, investigate Mirage Oasis, survive the giant sandworm trap oasis, fetch revealed water, and deliver it home.
 - Straight, fast stone and fire-pot shots with hold-to-fire, finite ammo, stone clump pickups, damage numbers, stun/knockback effects, XP, score, and level-up choices.
+- RPG layer: visible sail, handling, weapon, health, XP, and water-capacity stats that affect play; sail, board, and weapon upgrades with before and after values; quest log; Keeper Sef camp NPC; named relics from caves, side missions, and the sandworm boss; enemy loot.
 - Three oases, one of them a trap: fetching from Mirage Oasis closes the pool shut and erupts a giant sandworm. Sun Oasis and Palm Oasis are safe.
 - Encounters are territorial: sand maws, dune raptors, buzzards only aggro when close; the giant sandworm erupts when you try to fetch from its trap oasis, then leashes if you escape, then leash, return to their zones, and calm down if you escape. Only a hidden random minority of identical-looking cacti shoot, and only in range. Roaming tornadoes pull or throw the board.
-- Optional mini missions: collect 3 sun shards, recover the Whisper Cave relic, give supplies to the stranded traveler, and pass through 3 wind rings.
+- Optional side missions: collect 3 sun shards, recover the Whisper Cave relic, give supplies to the stranded traveler, and pass through 3 wind rings. Each grants a named relic with a real stat effect.
 - Start screen, compact transparent corner HUD, slim compass, small minimap, quest tracker, pause, restart, death/respawn, and quest-complete state.
-- Performance-conscious instancing for rocks, cacti, dry grass, bones, and clouds; capped pixel ratio and resize handling.
+- Performance-conscious instancing for rocks, cacti, dry grass, bones, and clouds; pixel ratio capped at 1.5, 1024 shadow map, and resize handling.
 
 ## Desktop submission sync
 
@@ -76,7 +78,6 @@ The sync copies gameplay and strips the touch-control layer. Do not hand-edit sy
 ## Next steps
 
 - Add more water routes and camps so deliveries become a longer campaign.
-- Add sail/board upgrades tied to delivered water.
 - Add a second mimic variant and a buried ruin interior.
 - Tune monster spawn rates and shooting feel from playtests.
 - Add controller support only if it does not compromise the desktop mouse/keyboard design.

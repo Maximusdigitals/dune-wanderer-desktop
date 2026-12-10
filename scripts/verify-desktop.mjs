@@ -116,6 +116,16 @@ const results = {};
     xp: window.__DUNE_WANDERER__.player.xp,
   }));
 
+  await page.keyboard.press('KeyQ');
+  await page.waitForTimeout(250);
+  const questLog = await page.evaluate(() => ({
+    open: window.__DUNE_WANDERER__.state.questLogOpen,
+    visible: !document.getElementById('quest-log').classList.contains('hidden'),
+    text: document.getElementById('quest-log').textContent,
+    stats: window.__DUNE_WANDERER__.getStats(),
+  }));
+  await page.screenshot({ path: 'screenshots/rpg-quest-log-desktop.png' });
+  await page.keyboard.press('KeyQ');
   const hud = await page.evaluate(() => {
     const ids = ['player-card', 'quest-card', 'compass', 'speed-card', 'minimap', 'toast', 'controls-hint'];
     const rects = {};
@@ -142,7 +152,7 @@ const results = {};
     return { viewport: { width: innerWidth, height: innerHeight }, rects, centerCoveredBy, outside };
   });
 
-  results.desktop = { before, sailing, steered, braked, aimBeforeFire, afterFire, afterHoldFire, fetched, delivered, hud, errors };
+  results.desktop = { before, sailing, steered, braked, aimBeforeFire, afterFire, afterHoldFire, fetched, delivered, questLog, hud, errors };
   await page.close();
 }
 
@@ -195,6 +205,8 @@ if (!(d.afterHoldFire.stones <= d.afterFire.stones - 2)) failures.push('holding 
 if (d.afterFire.shooting.stoneReload !== 0.31 || d.afterFire.shooting.gravity !== 0) failures.push('shooting rate/gravity constants wrong');
 if (d.fetched.water !== 100 || d.fetched.quest !== 1) failures.push('fetch water quest step failed');
 if (d.delivered.water !== 0 || d.delivered.quest !== 2) failures.push('deliver water quest step failed');
+if (!d.questLog.open || !d.questLog.visible || !d.questLog.text.includes('Main quest') || !d.questLog.text.includes('Relics')) failures.push('desktop Q quest log failed');
+if (!(d.questLog.stats.sailSpeed >= 24 && d.questLog.stats.weaponDamage >= 30 && d.questLog.stats.waterCapacity >= 100)) failures.push('desktop RPG stats missing');
 if (d.hud.centerCoveredBy.length) failures.push(`HUD covers center: ${d.hud.centerCoveredBy.join(', ')}`);
 if (d.hud.outside.length) failures.push(`HUD outside viewport: ${d.hud.outside.join(', ')}`);
 if (results.smallDesktop.hud.centerCoveredBy.length) failures.push(`small desktop HUD covers center: ${results.smallDesktop.hud.centerCoveredBy.join(', ')}`);

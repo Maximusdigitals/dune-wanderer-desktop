@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import './style.css';
 
 const $ = (id) => document.getElementById(id);
@@ -83,7 +84,7 @@ const viewportSize = () => ({
 });
 const initialViewport = viewportSize();
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
 renderer.setSize(initialViewport.width, initialViewport.height, false);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -100,18 +101,19 @@ scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xfff0bd, 3.6);
 sun.position.set(72, 105, 38);
 sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
-sun.shadow.camera.left = -125;
-sun.shadow.camera.right = 125;
-sun.shadow.camera.top = 125;
-sun.shadow.camera.bottom = -125;
+sun.shadow.mapSize.set(1024, 1024);
+sun.shadow.camera.left = -78;
+sun.shadow.camera.right = 78;
+sun.shadow.camera.top = 78;
+sun.shadow.camera.bottom = -78;
 sun.shadow.camera.near = 15;
 sun.shadow.camera.far = 300;
 sun.shadow.bias = -0.0003;
 scene.add(sun);
+scene.add(sun.target);
 
 const sky = new THREE.Mesh(
-  new THREE.SphereGeometry(680, 32, 18),
+  new THREE.SphereGeometry(680, 24, 14),
   new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
@@ -170,7 +172,7 @@ const sphere = (r, material, x, y, z, parent, w = 16, h = 12) => mesh(new THREE.
 const addCollider = (x, z, r, label = 'obstacle') => colliders.push({ x, z, r, label });
 
 function buildTerrain() {
-  const size = 540, segments = 224;
+  const size = 540, segments = 176;
   const geo = new THREE.PlaneGeometry(size, size, segments, segments);
   geo.rotateX(-Math.PI / 2);
   const pos = geo.attributes.position;
@@ -202,7 +204,7 @@ function buildTerrain() {
     mesa.receiveShadow = false;
   }
   const cloudMat = new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, opacity: 0.42, roughness: 1, depthWrite: false });
-  const clouds = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 14, 9), cloudMat, 46);
+  const clouds = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 10, 7), cloudMat, 46);
   const dummy = new THREE.Object3D();
   for (let i = 0; i < 46; i++) {
     dummy.position.set(rand(-380, 380), rand(96, 140), rand(-380, 380));
@@ -252,9 +254,9 @@ function buildNature() {
   // Cacti are instanced for performance, but every position is tracked so nearby ones can shoot spikes.
   const cactusPoints = [];
   for (let i = 0; i < 700 && cactusPoints.length < 155; i++) { const p = scatterPoint(1); if (p) cactusPoints.push(p); }
-  const trunkGeo = new THREE.CapsuleGeometry(0.34, 1.85, 5, 10);
+  const trunkGeo = new THREE.CapsuleGeometry(0.34, 1.85, 3, 7);
   trunkGeo.translate(0, 1.25, 0);
-  const armGeo = new THREE.CapsuleGeometry(0.2, 0.82, 5, 9);
+  const armGeo = new THREE.CapsuleGeometry(0.2, 0.82, 3, 6);
   armGeo.translate(0, 0.48, 0);
   const cactusTrunks = new THREE.InstancedMesh(trunkGeo, materials.cactus, cactusPoints.length);
   const cactusArmsL = new THREE.InstancedMesh(armGeo, materials.cactus, cactusPoints.length);
@@ -283,9 +285,9 @@ function buildNature() {
     cacti.push({ x: p.x, z: p.z, y: p.y, scale: s, cooldown: rand(0.8, 3.8), warnT: 0, shooter: !nearSafePlace && routeDist > 20 && random() < 0.3, range: 22 });
     addCollider(p.x, p.z, 0.55 * s, 'cactus');
   });
-  [cactusTrunks, cactusArmsL, cactusArmsR, flowers].forEach((m) => { m.castShadow = true; m.receiveShadow = true; scene.add(m); });
+  [cactusTrunks, cactusArmsL, cactusArmsR, flowers].forEach((m) => { m.castShadow = m === cactusTrunks; m.receiveShadow = true; scene.add(m); });
 
-  const grassCount = 2600;
+  const grassCount = 1900;
   const grassGeo = new THREE.ConeGeometry(0.09, 0.72, 5);
   grassGeo.translate(0, 0.34, 0);
   const grass = new THREE.InstancedMesh(grassGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95 }), grassCount);
@@ -306,7 +308,7 @@ function buildNature() {
   scene.add(grass);
 
   const boneCount = 96;
-  const ribs = new THREE.InstancedMesh(new THREE.TorusGeometry(1.15, 0.09, 6, 18, Math.PI), materials.bone, boneCount);
+  const ribs = new THREE.InstancedMesh(new THREE.TorusGeometry(1.15, 0.09, 5, 14, Math.PI), materials.bone, boneCount);
   for (let i = 0; i < boneCount; i++) {
     const nearBones = i < 34;
     const x = nearBones ? PLACES.boneField.x + rand(-18, 18) : rand(-185, 185);
@@ -320,6 +322,30 @@ function buildNature() {
   ribs.castShadow = true; ribs.receiveShadow = true; scene.add(ribs);
 }
 
+let palmTrunkGeometry = null;
+let palmCrownGeometry = null;
+function getPalmGeometries() {
+  if (palmTrunkGeometry && palmCrownGeometry) return { trunk: palmTrunkGeometry, crown: palmCrownGeometry };
+  const trunkParts = [];
+  for (let i = 0; i < 5; i++) {
+    const geo = new THREE.CylinderGeometry(0.2 - i * 0.018, 0.24 - i * 0.018, 1.25, 8);
+    geo.applyMatrix4(new THREE.Matrix4().makeTranslation(i * 0.045, i * 1.13 + 0.6, 0));
+    trunkParts.push(geo);
+  }
+  palmTrunkGeometry = mergeGeometries(trunkParts);
+  const crownParts = [];
+  for (let i = 0; i < 11; i++) {
+    const yaw = new THREE.Matrix4().makeRotationY(-i / 11 * Math.PI * 2);
+    for (const [w, h, d, x, y, tilt] of [[3.45, 0.07, 0.42, 1.62, 0.28, -0.34], [1.35, 0.06, 0.3, 3.18, -0.22, -0.72]]) {
+      const geo = new THREE.BoxGeometry(w, h, d);
+      const local = new THREE.Matrix4().makeTranslation(x, y, 0).multiply(new THREE.Matrix4().makeRotationZ(tilt));
+      geo.applyMatrix4(yaw.clone().multiply(local));
+      crownParts.push(geo);
+    }
+  }
+  palmCrownGeometry = mergeGeometries(crownParts);
+  return { trunk: palmTrunkGeometry, crown: palmCrownGeometry };
+}
 function makePalm(x, z, scale = 1, lean = rand(-0.16, 0.16)) {
   const y = groundY(x, z);
   const group = new THREE.Group();
@@ -327,27 +353,14 @@ function makePalm(x, z, scale = 1, lean = rand(-0.16, 0.16)) {
   group.rotation.z = lean;
   group.scale.setScalar(scale);
   scene.add(group);
-  let px = 0, py = 0;
-  for (let i = 0; i < 5; i++) {
-    const seg = cylinder(0.2 - i * 0.018, 0.24 - i * 0.018, 1.25, materials.palmTrunk, px, py + 0.6, 0, group, 8);
-    seg.rotation.z = -lean * 0.55;
-    px += lean * 1.15;
-    py += 1.13;
-  }
+  const geometries = getPalmGeometries();
+  mesh(geometries.trunk, materials.palmTrunk, 0, 0, 0, group);
   const crown = new THREE.Group();
-  crown.position.set(px, py + 0.25, 0);
+  crown.position.set(0.18, 5.9, 0);
   group.add(crown);
-  for (let i = 0; i < 11; i++) {
-    const frondGroup = new THREE.Group();
-    frondGroup.rotation.y = -i / 11 * Math.PI * 2;
-    crown.add(frondGroup);
-    const frond = box(3.45, 0.07, 0.42, materials.palmLeaf, 1.62, 0.28, 0, frondGroup);
-    frond.rotation.z = -0.34;
-    const tip = box(1.35, 0.06, 0.3, materials.palmLeaf, 3.18, -0.22, 0, frondGroup);
-    tip.rotation.z = -0.72;
-  }
-  sphere(0.28, materials.wood, px + 0.25, py - 0.05, 0.15, group, 10, 8);
-  sphere(0.24, materials.wood, px - 0.22, py - 0.12, -0.12, group, 10, 8);
+  mesh(geometries.crown, materials.palmLeaf, 0, 0, 0, crown);
+  sphere(0.28, materials.wood, 0.43, 5.6, 0.15, group, 10, 8);
+  sphere(0.24, materials.wood, -0.04, 5.53, -0.12, group, 10, 8);
   animated.push((t) => { crown.rotation.y = Math.sin(t * 0.65 + x) * 0.08; crown.rotation.z = Math.sin(t * 0.9 + z) * 0.035; });
   addCollider(x, z, 0.48 * scale, 'palm');
   return group;
@@ -433,6 +446,16 @@ function buildLandmarks() {
   const campFlagPole = cylinder(0.06, 0.08, 5.4, materials.darkWood, camp.x + 3.5, groundY(camp.x + 3.5, camp.z - 4) + 2.7, camp.z - 4, scene, 8);
   const campFlag = mesh(new THREE.PlaneGeometry(1.7, 1.05, 5, 3), new THREE.MeshStandardMaterial({ color: 0x15917b, side: THREE.DoubleSide, roughness: 0.9 }), camp.x + 4.42, groundY(camp.x + 3.5, camp.z - 4) + 4.75, camp.z - 4, scene);
   animated.push((t) => { campFlag.rotation.y = Math.sin(t * 3.2) * 0.22; });
+  const keeperY = groundY(camp.x + 4, camp.z - 6);
+  const keeper = new THREE.Group(); keeper.position.set(camp.x + 4, keeperY, camp.z - 6); scene.add(keeper);
+  mesh(new THREE.CylinderGeometry(0.34, 0.52, 1.05, 10), new THREE.MeshStandardMaterial({ color: 0x15917b, roughness: 0.9 }), 0, 1.0, 0, keeper);
+  sphere(0.31, new THREE.MeshStandardMaterial({ color: 0x7a4a32, roughness: 0.75 }), 0, 1.82, 0, keeper, 14, 10);
+  cone(0.68, 0.48, materials.canvas, 0, 2.14, 0, keeper, 12);
+  const keeperStaff = cylinder(0.035, 0.045, 2.2, materials.darkWood, 0.55, 1.15, 0, keeper, 7);
+  keeperStaff.rotation.z = -0.12;
+  sphere(0.14, materials.gold, 0.68, 2.28, 0, keeper, 10, 8);
+  animated.push((t) => { keeper.position.y = keeperY + Math.abs(Math.sin(t * 1.8)) * 0.04; keeper.rotation.y = Math.sin(t * 0.7) * 0.18; });
+  addCollider(camp.x + 4, camp.z - 6, 0.65, 'Keeper Sef');
 
   for (const { place, trap } of OASES) {
     makePool(place, trap ? 6.2 : 6.7);
@@ -598,6 +621,9 @@ const state = {
   encounterTimer: 9,
   raptorTimer: 24,
   ammoToastAt: -10,
+  questLogOpen: false,
+  npcTalks: 0,
+  bossRewardClaimed: false,
 };
 const player = {
   root: null, tilt: null, sail: null, scarf: null, armL: null, armR: null, legL: null, legR: null,
@@ -619,6 +645,11 @@ const player = {
   xpNext: 90,
   damageMul: 1,
   sailMul: 1,
+  handlingMul: 1,
+  waterCapacity: 100,
+  dashCdMul: 1,
+  upgrades: { sail: 0, board: 0, weapon: 0 },
+  relics: [],
   reload: 0,
   fireAnim: 0,
   dashCd: 0,
@@ -989,7 +1020,7 @@ function updateMiniMissions(dt) {
       miniMissions.shards.found++;
       player.stones += 4;
       spawnParticles(shard.marker.position.clone(), 36, 0xffd166, 4.5, 0.75, -3);
-      if (miniMissions.shards.found >= miniMissions.shards.needed) completeMiniMission(miniMissions.shards, '+4 stones and a patched sail.', 45);
+      if (miniMissions.shards.found >= miniMissions.shards.needed) { grantRelic('sunspun-charm', 'Sunspun Charm', 'Handling +8%.', () => { player.handlingMul += 0.08; }); completeMiniMission(miniMissions.shards, 'Sunspun Charm gained.', 45); }
       else showToast(`<strong>Sun shard ${miniMissions.shards.found}/3.</strong> +4 stones.`, 3.2);
       healPlayer(8);
       updateHud();
@@ -1006,7 +1037,7 @@ function updateMiniMissions(dt) {
       player.speed = Math.min(30, player.speed + 7);
       player.dashCd = 0;
       spawnParticles(ring.marker.position.clone(), 42, 0x8ee8ff, 5, 0.7, -2);
-      if (miniMissions.windRings.found >= miniMissions.windRings.needed) completeMiniMission(miniMissions.windRings, 'Dash refreshed and speed boosted.', 40);
+      if (miniMissions.windRings.found >= miniMissions.windRings.needed) { grantRelic('zephyr-loop', 'Zephyr Loop', 'Gust dash recharges 25% faster.', () => { player.dashCdMul *= 0.75; }); completeMiniMission(miniMissions.windRings, 'Zephyr Loop gained.', 40); }
       else showToast(`<strong>Wind ring ${miniMissions.windRings.found}/3.</strong> Dash refreshed.`, 3.2);
       updateHud();
     }
@@ -1014,7 +1045,67 @@ function updateMiniMissions(dt) {
 }
 function miniMissionSummary() {
   const done = [miniMissions.shards, miniMissions.caveRelic, miniMissions.traveler, miniMissions.windRings].filter((m) => m.complete).length;
-  return `Mini ${done}/4 · Shards ${miniMissions.shards.found}/3 · Rings ${miniMissions.windRings.found}/3`;
+  return `Side ${done}/4 · Shards ${miniMissions.shards.found}/3 · Rings ${miniMissions.windRings.found}/3`;
+}
+function getStats() {
+  return {
+    level: player.level, xp: player.xp, xpNext: player.xpNext,
+    hp: Math.ceil(player.hp), maxHp: player.maxHp,
+    sailSpeed: Math.round(24 * player.sailMul),
+    handling: Math.round(player.handlingMul * 100),
+    weaponDamage: Math.round(30 * player.damageMul),
+    firePotDamage: Math.round(58 * player.damageMul),
+    water: Math.round(player.water), waterCapacity: player.waterCapacity,
+    upgrades: { ...player.upgrades },
+    relics: player.relics.map((relic) => ({ ...relic })),
+  };
+}
+function grantRelic(id, name, effect, apply) {
+  if (player.relics.some((relic) => relic.id === id)) return false;
+  apply?.();
+  player.relics.push({ id, name, effect });
+  showToast(`<strong>Relic gained: ${name}.</strong> ${effect}`, 5);
+  audio.quest();
+  updateHud();
+  return true;
+}
+let questLogSignature = '';
+function renderQuestLog(force = false) {
+  if (!state.questLogOpen && !force) return;
+  const stats = getStats();
+  const mainQuests = [
+    'Fetch water from Sun Oasis',
+    'Return water to Wanderer Camp',
+    'Investigate Mirage Oasis',
+    'Defeat the giant sandworm',
+    'Fetch clean water from the revealed pool',
+    'Deliver final water to camp',
+  ];
+  const sideQuests = [
+    { title: 'Sun Shards', detail: `${miniMissions.shards.found}/3 found. Reward: Sunspun Charm`, complete: miniMissions.shards.complete },
+    { title: 'Whisper Cave Relic', detail: 'Reward: Whisper Relic, weapon damage up', complete: miniMissions.caveRelic.complete },
+    { title: 'Traveler Supplies', detail: 'Reward: Route Map, handling up', complete: miniMissions.traveler.complete },
+    { title: 'Wind Rings', detail: `${miniMissions.windRings.found}/3 passed. Reward: Zephyr Loop`, complete: miniMissions.windRings.complete },
+  ];
+  const signature = JSON.stringify([state.questStage, state.questComplete, stats, sideQuests]);
+  if (!force && signature === questLogSignature) return;
+  questLogSignature = signature;
+  $('quest-log-stats').innerHTML = `Level ${stats.level} · XP ${stats.xp}/${stats.xpNext}<br>Health ${stats.hp}/${stats.maxHp} · Sail ${stats.sailSpeed} · Handling ${stats.handling}%<br>Weapon ${stats.weaponDamage} · Fire pot ${stats.firePotDamage} · Water ${stats.water}/${stats.waterCapacity}<br>Upgrades: Sail ${stats.upgrades.sail} · Board ${stats.upgrades.board} · Weapon ${stats.upgrades.weapon}`;
+  $('quest-log-main').innerHTML = mainQuests.map((title, index) => {
+    const done = state.questComplete || index < state.questStage;
+    const active = !state.questComplete && index === state.questStage;
+    return `<div class="quest-entry ${done ? 'done' : active ? 'active' : ''}"><span class="quest-mark">${done ? '✓' : active ? '◆' : '○'}</span><span><strong>${title}</strong>${active ? `<br>${questInfo().text}` : ''}</span></div>`;
+  }).join('');
+  $('quest-log-side').innerHTML = sideQuests.map((quest) => `<div class="quest-entry ${quest.complete ? 'done' : ''}"><span class="quest-mark">${quest.complete ? '✓' : '○'}</span><span><strong>${quest.title}</strong><br>${quest.detail}</span></div>`).join('');
+  $('quest-log-relics').innerHTML = player.relics.length
+    ? player.relics.map((relic) => `<div class="quest-entry done"><span class="quest-mark">◆</span><span><strong>${relic.name}</strong><br>${relic.effect}</span></div>`).join('')
+    : '<div class="quest-entry"><span class="quest-mark">○</span><span>No relics yet. Explore caves and finish side missions.</span></div>';
+}
+function toggleQuestLog(force) {
+  state.questLogOpen = typeof force === 'boolean' ? force : !state.questLogOpen;
+  $('quest-log').classList.toggle('hidden', !state.questLogOpen);
+  if (state.questLogOpen) { renderQuestLog(true); $('toast').classList.add('hidden'); $('location-label').classList.remove('show'); }
+  return state.questLogOpen;
 }
 
 function createBurrower(x, z) {
@@ -1290,12 +1381,12 @@ function showLocation(name) {
 }
 function questInfo() {
   switch (state.questStage) {
-    case 0: return { title: 'The First Fetch', text: 'Sail to Sun Oasis, slow down, and fetch water.', target: PLACES.sunOasis, progress: `Water ${Math.round(player.water)}%` };
-    case 1: return { title: 'Return to Camp', text: 'Carry the water back to Wanderer Camp.', target: PLACES.camp, progress: `Water ${Math.round(player.water)}%` };
+    case 0: return { title: 'The First Fetch', text: 'Sail to Sun Oasis, slow down, and fetch water.', target: PLACES.sunOasis, progress: `Water ${Math.round(player.water / player.waterCapacity * 100)}%` };
+    case 1: return { title: 'Return to Camp', text: 'Carry the water back to Wanderer Camp.', target: PLACES.camp, progress: `Water ${Math.round(player.water / player.waterCapacity * 100)}%` };
     case 2: return { title: 'The Second Oasis', text: 'Fetch more water from Mirage Oasis. Watch the pool closely.', target: PLACES.mirageOasis, progress: 'Something feels wrong' };
     case 3: return { title: 'Giant Sandworm', text: 'The trap oasis closed shut. Outrun the giant sandworm and shoot it down.', target: mimic?.pos || PLACES.mirageOasis, progress: mimic ? `Sandworm health ${Math.max(0, Math.ceil(mimic.hp))}` : '' };
-    case 4: return { title: 'Real Water', text: 'The sandworm is dead. Fetch clean water from the revealed pool.', target: PLACES.mirageOasis, progress: `Water ${Math.round(player.water)}%` };
-    case 5: return { title: 'Bring It Home', text: 'Deliver the final water to Wanderer Camp.', target: PLACES.camp, progress: `Water ${Math.round(player.water)}%` };
+    case 4: return { title: 'Real Water', text: 'The sandworm is dead. Fetch clean water from the revealed pool.', target: PLACES.mirageOasis, progress: `Water ${Math.round(player.water / player.waterCapacity * 100)}%` };
+    case 5: return { title: 'Bring It Home', text: 'Deliver the final water to Wanderer Camp.', target: PLACES.camp, progress: `Water ${Math.round(player.water / player.waterCapacity * 100)}%` };
     default: return { title: 'Free Wanderer', text: 'The camp is safe. Roam the dunes, hunt monsters, and chase tornado shortcuts.', target: null, progress: `Score ${state.score}` };
   }
 }
@@ -1312,6 +1403,10 @@ function gainXp(amount, label = '') {
     player.level++;
     player.xpNext = Math.round(player.xpNext * 1.45);
     state.mode = 'levelup';
+    const stats = getStats();
+    $('choice-sail-text').textContent = `Sail ${stats.sailSpeed} to ${Math.round(24 * (player.sailMul + 0.14))}, handling ${stats.handling}% to ${stats.handling + 6}%`;
+    $('choice-hull-text').textContent = `Health ${stats.maxHp} to ${stats.maxHp + 30}, water cap ${stats.waterCapacity} to ${stats.waterCapacity + 20}, handling +8%`;
+    $('choice-weapon-text').textContent = `Stone damage ${stats.weaponDamage} to ${Math.round(30 * (player.damageMul + 0.3))}, fire pot ${stats.firePotDamage} to ${Math.round(58 * (player.damageMul + 0.3))}`;
     $('level-screen').classList.remove('hidden');
     audio.level();
   }
@@ -1399,11 +1494,26 @@ function killMonster(monster) {
   if (monster.type === 'mimic') {
     $('mimic-card').classList.add('hidden');
     resetTrapOasis();
-    showToast('<strong>The giant sandworm collapses.</strong> Clean water bubbles up in the reopened oasis.', 5);
+    if (!state.bossRewardClaimed) {
+      state.bossRewardClaimed = true;
+      state.score += 500;
+      player.stones += 12;
+      player.firePots += 3;
+      grantRelic('wormheart-sigil', 'Wormheart Sigil', 'Health +25, weapon damage +20%, sail speed +10%.', () => {
+        player.maxHp += 25;
+        player.damageMul += 0.2;
+        player.sailMul += 0.1;
+      });
+      player.hp = player.maxHp;
+    }
+    showToast('<strong>The giant sandworm collapses.</strong> Wormheart Sigil claimed. Clean water bubbles up.', 6);
     audio.roar();
     if (state.questStage <= 3) setQuest(4);
   } else {
-    showToast(`<strong>${monster.name} defeated.</strong>`, 2.8);
+    const lootStones = monster.type === 'buzzard' ? 4 : 6;
+    player.stones += lootStones;
+    if (state.kills % 4 === 0) player.firePots += 1;
+    showToast(`<strong>${monster.name} defeated.</strong> Loot: +${lootStones} stones${state.kills % 4 === 0 ? ', +1 fire pot' : ''}.`, 3.2);
   }
   gainXp(monster.xp, monster.name);
 }
@@ -1596,7 +1706,9 @@ function updateProjectiles(dt) {
 function nearestInteract() {
   const candidates = [];
   const campDist = Math.hypot(player.pos.x - PLACES.camp.x, player.pos.z - PLACES.camp.z);
-  if (campDist < 10) candidates.push({ id: 'camp', dist: campDist, label: player.water > 35 ? 'Deliver water' : 'Rest and resupply' });
+  if (campDist < 10) candidates.push({ id: 'camp', dist: player.water > player.waterCapacity * 0.35 ? campDist - 20 : campDist, label: player.water > player.waterCapacity * 0.35 ? 'Deliver water' : 'Rest and resupply' });
+  const keeperDist = Math.hypot(player.pos.x - (PLACES.camp.x + 4), player.pos.z - (PLACES.camp.z - 6));
+  if (keeperDist < 6.5) candidates.push({ id: 'keeper', dist: keeperDist - 1, label: 'Talk to Keeper Sef' });
   for (const oasis of OASES) {
     const dist = Math.hypot(player.pos.x - oasis.place.x, player.pos.z - oasis.place.z);
     if (dist >= 11.5) continue;
@@ -1658,7 +1770,7 @@ function interact() {
   const target = nearestInteract();
   if (!target) return;
   if (target.id === 'camp') {
-    if (player.water > 35) {
+    if (player.water > player.waterCapacity * 0.35) {
       const delivered = Math.round(player.water);
       player.water = 0;
       player.stones = Math.max(player.stones, 18);
@@ -1673,7 +1785,8 @@ function interact() {
       } else if (state.questStage === 5) {
         state.questComplete = true;
         setQuest(6);
-        $('complete-stats').textContent = `Score ${state.score} · Monsters defeated ${state.kills} · Level ${player.level}`;
+        $('complete-reward').textContent = state.bossRewardClaimed ? 'Boss reward: Wormheart Sigil. The camp names you Dune Warden.' : 'The camp is safe for another season.';
+        $('complete-stats').textContent = `Score ${state.score} · Monsters defeated ${state.kills} · Level ${player.level} · Relics ${player.relics.length}`;
         $('complete-screen').classList.remove('hidden');
         state.mode = 'complete';
         $('crosshair').classList.add('hidden');
@@ -1690,11 +1803,26 @@ function interact() {
       audio.quest();
     }
   }
+  if (target.id === 'keeper') {
+    state.npcTalks++;
+    healPlayer(35);
+    player.stones = Math.max(player.stones, 16);
+    player.firePots = Math.max(player.firePots, 3);
+    const lines = [
+      'Keeper Sef: Sun Oasis is safe. Follow the gold marker, brake at the pool, then fetch.',
+      'Keeper Sef: Relics change your build. Check the quest log with Q after every cave or side mission.',
+      'Keeper Sef: One oasis in three is a trap. If the pool closes, keep moving and shoot straight.',
+      'Keeper Sef: Level choices are real build choices. Sail for speed, board for survival, weapon for boss damage.',
+    ];
+    showToast(`<strong>${lines[Math.min(state.npcTalks - 1, lines.length - 1)]}</strong> Healed and resupplied.`, 5.5);
+    audio.quest();
+    if (state.npcTalks === 1) gainXp(20, 'Met Keeper Sef');
+  }
   const oasis = OASES.find((entry) => entry.id === target.id);
   if (oasis) {
     if (player.speed > 8) { showToast('Too fast. Hold S to brake, then press E at the water edge.', 3); return; }
     if (oasis.trap && !mimic?.dead) { triggerMimic(); return; }
-    player.water = 100;
+    player.water = player.waterCapacity;
     healPlayer(oasis.id === 'sunOasis' ? 32 : 24);
     spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 1, 0)), 60, 0x5ee7ff, 4.5, 0.85, -6, 1);
     audio.splash();
@@ -1713,8 +1841,18 @@ function interact() {
         cave.relicMesh.visible = false;
         player.firePots += 2;
         healPlayer(24);
-        if (cave.relic) completeMiniMission(miniMissions.caveRelic, '+2 fire pots and healing.', 55);
-        else showToast(`<strong>${cave.place.name} explored.</strong> +2 fire pots and healing.`, 4);
+        if (cave.id === 'whisper') {
+          grantRelic('whisper-relic', 'Whisper Relic', 'Weapon damage +15%.', () => { player.damageMul += 0.15; });
+          completeMiniMission(miniMissions.caveRelic, 'Whisper Relic gained.', 55);
+        } else if (cave.id === 'salt') {
+          grantRelic('saltglass-charm', 'Saltglass Charm', 'Water capacity +25.', () => { player.waterCapacity += 25; });
+          showToast(`<strong>${cave.place.name} explored.</strong> Saltglass Charm gained.`, 4.5);
+          gainXp(35, cave.place.name);
+        } else {
+          grantRelic('hollow-pearl', 'Hollow Pearl', 'Max health +20.', () => { player.maxHp += 20; healPlayer(20); });
+          showToast(`<strong>${cave.place.name} explored.</strong> Hollow Pearl gained.`, 4.5);
+          gainXp(35, cave.place.name);
+        }
       } else {
         healPlayer(10);
         showToast(`The ${cave.place.name} is quiet now. You rest in the shade.`, 3);
@@ -1725,7 +1863,8 @@ function interact() {
     if (!miniMissions.traveler.complete) {
       player.stones += 8;
       healPlayer(20);
-      completeMiniMission(miniMissions.traveler, 'The traveler shares +8 stones and a safe route tip.', 45);
+      grantRelic('route-map', 'Route Map', 'Handling +6%.', () => { player.handlingMul += 0.06; });
+      completeMiniMission(miniMissions.traveler, 'Route Map gained.', 45);
     } else {
       showToast('The traveler says: monsters guard zones. Run far enough and they go home.', 4);
     }
@@ -1736,17 +1875,24 @@ function interact() {
 function updateHud() {
   $('health-fill').style.width = `${clamp(player.hp / player.maxHp * 100, 0, 100)}%`;
   $('health-text').textContent = `${Math.ceil(player.hp)} / ${player.maxHp}`;
-  $('water-fill').style.width = `${clamp(player.water, 0, 100)}%`;
-  $('water-text').textContent = `${Math.round(player.water)}%`;
+  $('water-fill').style.width = `${clamp(player.water / player.waterCapacity * 100, 0, 100)}%`;
+  $('water-text').textContent = `${Math.round(player.water)} / ${player.waterCapacity}`;
   $('xp-fill').style.width = `${clamp(player.xp / player.xpNext * 100, 0, 100)}%`;
-  $('player-level').textContent = `Level ${player.level} · ${player.xp} XP`;
+  $('player-level').textContent = `Level ${player.level} · XP ${player.xp}/${player.xpNext}`;
+  const stats = getStats();
+  $('stat-sail').textContent = stats.sailSpeed;
+  $('stat-handling').textContent = `${stats.handling}%`;
+  $('stat-weapon').textContent = stats.weaponDamage;
+  $('stat-water-cap').textContent = stats.waterCapacity;
   $('score').textContent = state.score;
   $('stone-count').textContent = player.stones;
   $('fire-count').textContent = player.firePots;
   const quest = questInfo();
   $('quest-title').textContent = quest.title;
   $('quest-text').textContent = quest.text;
-  $('quest-progress').textContent = `${quest.progress || ''}${quest.progress ? ' · ' : ''}${miniMissionSummary()}`;
+  const questDistance = quest.target ? Math.round(Math.hypot(quest.target.x - player.pos.x, quest.target.z - player.pos.z)) : null;
+  $('quest-progress').textContent = `${quest.progress || ''}${questDistance !== null ? ` · ${questDistance} m` : ''} · ${miniMissionSummary()}`;
+  renderQuestLog();
   if (mimic && mimic.revealed && !mimic.dead && mimic.state !== 'calm') {
     $('mimic-card').classList.remove('hidden');
     $('mimic-fill').style.width = `${clamp(mimic.hp / mimic.maxHp * 100, 0, 100)}%`;
@@ -1885,7 +2031,7 @@ function updatePlayer(dt) {
   const throttleInput = keys.has('KeyW') || keys.has('ArrowUp');
   const brakeInput = keys.has('KeyS') || keys.has('ArrowDown');
   player.steer = lerp(player.steer, steerInput, 1 - Math.pow(0.000001, dt));
-  const turnRate = player.airborne ? 0.62 : 0.92 + clamp(Math.abs(player.speed) / 18, 0, 1) * 0.72;
+  const turnRate = (player.airborne ? 0.62 : 0.92 + clamp(Math.abs(player.speed) / 18, 0, 1) * 0.72) * player.handlingMul;
   player.heading += player.steer * turnRate * dt * (player.speed < -0.5 ? -1 : 1);
   const forward = new THREE.Vector3(Math.sin(player.heading), 0, Math.cos(player.heading));
   const windDir = new THREE.Vector3(Math.sin(state.windAngle), 0, Math.cos(state.windAngle));
@@ -2448,7 +2594,7 @@ function updateEncounters(dt) {
 }
 function gustDash() {
   if (state.mode !== 'playing' || player.dashCd > 0) return;
-  player.dashCd = 2.15;
+  player.dashCd = 2.15 * player.dashCdMul;
   player.dashT = 0.42;
   player.invulnT = Math.max(player.invulnT, 0.48);
   player.speed = Math.max(player.speed + 9 * player.sailMul, 17 * player.sailMul);
@@ -2487,16 +2633,23 @@ function restartGame() {
   location.reload();
 }
 function chooseUpgrade(choice) {
+  const before = getStats();
   if (choice === 'sail') {
-    player.sailMul += 0.16;
-    showToast('<strong>Broader Sail:</strong> faster crossings and stronger dashes.', 3.5);
+    player.upgrades.sail++;
+    player.sailMul += 0.14;
+    player.handlingMul += 0.06;
+    showToast(`<strong>Broader Sail ${player.upgrades.sail}:</strong> sail ${before.sailSpeed} to ${getStats().sailSpeed}, handling ${before.handling}% to ${getStats().handling}%.`, 4);
   } else if (choice === 'hull') {
+    player.upgrades.board++;
     player.maxHp += 30;
+    player.handlingMul += 0.08;
+    player.waterCapacity += 20;
     healPlayer(55);
-    showToast('<strong>Ironwood Hull:</strong> +30 max health.', 3.5);
+    showToast(`<strong>Ironwood Board ${player.upgrades.board}:</strong> health ${before.maxHp} to ${player.maxHp}, water cap ${before.waterCapacity} to ${player.waterCapacity}.`, 4);
   } else {
+    player.upgrades.weapon++;
     player.damageMul += 0.3;
-    showToast('<strong>Heavy Counterweight:</strong> catapult damage up.', 3.5);
+    showToast(`<strong>Heavy Counterweight ${player.upgrades.weapon}:</strong> stone damage ${before.weaponDamage} to ${getStats().weaponDamage}.`, 4);
   }
   $('level-screen').classList.add('hidden');
   state.mode = 'playing';
@@ -2521,6 +2674,7 @@ window.addEventListener('keydown', (event) => {
   if (event.code === 'Space') fireCatapult(false);
   if (event.code === 'ShiftLeft' || event.code === 'ShiftRight') gustDash();
   if (event.code === 'KeyE') interact();
+  if (event.code === 'KeyQ') toggleQuestLog();
   if (event.code === 'KeyM') {
     state.muted = !state.muted;
     if (audio.master) audio.master.gain.value = state.muted ? 0 : 0.4;
@@ -2566,7 +2720,7 @@ function resizeRenderer() {
   camera.aspect = view.width / view.height;
   camera.fov = camera.aspect < 1.05 ? 68 : camera.aspect < 1.35 ? 63 : camera.aspect > 2.05 ? 54 : 58;
   camera.updateProjectionMatrix();
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
   renderer.setSize(view.width, view.height, false);
 }
 window.addEventListener('resize', resizeRenderer);
@@ -2641,6 +2795,8 @@ function animate() {
       camera.lookAt(player.pos.x, player.pos.y + 1.4, player.pos.z);
     }
   }
+  sun.position.set(player.pos.x + 72, player.pos.y + 105, player.pos.z + 38);
+  sun.target.position.copy(player.pos);
   renderer.render(scene, camera);
 }
 
@@ -2694,7 +2850,8 @@ function init() {
   window.__DUNE_WANDERER__ = {
     state, player, mimic, projectiles, burrowers, raptors, buzzards, caves, cacti, miniMissions, tornadoes,
     worldRadius: WORLD_RADIUS, places: PLACES,
-    startGame, fireCatapult, triggerMimic, questInfo, interact, simulate,
+    startGame, fireCatapult, triggerMimic, questInfo, interact, simulate, getStats, toggleQuestLog, chooseUpgrade, grantRelic,
+    getPerformance: () => ({ pixelRatio: renderer.getPixelRatio(), drawCalls: renderer.info.render.calls, triangles: renderer.info.render.triangles, geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures }),
     getAim: () => ({ point: aimPoint.toArray(), guideVisible: false, markerVisible: !!aimMarker?.visible }),
     shooting: { stoneSpeed: SHOT_SPEED, firePotSpeed: FIRE_POT_SPEED, stoneReload: STONE_RELOAD, firePotReload: FIRE_POT_RELOAD, gravity: 0 },
     oases: OASES.map((oasis) => ({ id: oasis.id, name: oasis.place.name, trap: oasis.trap, x: oasis.place.x, z: oasis.place.z })),

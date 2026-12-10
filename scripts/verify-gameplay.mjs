@@ -154,6 +154,27 @@ const results = await page.evaluate(() => {
   setPlayer(-18, 42, Math.PI, 0);
   g.simulate(0.25);
   out.stonePickup = g.player.stones;
+
+  // RPG layer: stats, quest log, NPC, relics, upgrades, boss reward.
+  const statsBeforeUpgrade = g.getStats();
+  g.chooseUpgrade('sail');
+  g.chooseUpgrade('hull');
+  g.chooseUpgrade('catapult');
+  setPlayer(g.places.camp.x + 4, g.places.camp.z - 6, Math.PI, 0);
+  g.player.water = 0;
+  g.player.hp = 40;
+  g.interact();
+  const questLogOpen = g.toggleQuestLog(true);
+  out.rpg = {
+    statsBeforeUpgrade,
+    stats: g.getStats(),
+    questLogOpen,
+    questLogText: document.getElementById('quest-log').textContent,
+    npcTalks: g.state.npcTalks,
+    hpAfterNpc: g.player.hp,
+    bossRewardClaimed: g.state.bossRewardClaimed,
+    performance: g.getPerformance(),
+  };
   return out;
 });
 
@@ -167,8 +188,23 @@ await page.evaluate(() => {
   g.player.speed = 0;
   g.simulate(0.2);
 });
-await page.waitForTimeout(700);
+await page.waitForTimeout(450);
 results.cactusInRangeProjectiles = await page.evaluate(() => window.__DUNE_WANDERER__.projectiles.filter((p) => p.hostile).length);
+
+await page.evaluate(() => {
+  const g = window.__DUNE_WANDERER__;
+  g.player.pos.set(-4, 8, 54);
+  g.player.heading = Math.PI + 0.18;
+  g.player.speed = 0;
+  g.toggleQuestLog(true);
+  g.simulate(0.35);
+  document.getElementById('toast').classList.add('hidden');
+  document.getElementById('mimic-card').classList.add('hidden');
+  document.getElementById('location-label').classList.remove('show');
+});
+await page.waitForTimeout(600);
+await page.screenshot({ path: 'screenshots/rpg-relics-desktop.png' });
+await page.evaluate(() => window.__DUNE_WANDERER__.toggleQuestLog(false));
 
 // Expanded-world landmark screenshot.
 await page.evaluate(() => {
@@ -182,6 +218,7 @@ await page.evaluate(() => {
   document.getElementById('location-label').classList.add('show');
   document.getElementById('toast').classList.add('hidden');
   document.getElementById('mimic-card').classList.add('hidden');
+  document.getElementById('location-label').classList.remove('show');
 });
 await page.waitForTimeout(600);
 await page.screenshot({ path: 'screenshots/expanded-world-desktop.png' });
@@ -194,6 +231,7 @@ await page.evaluate(() => {
   g.simulate(0.5);
   document.getElementById('toast').classList.add('hidden');
   document.getElementById('mimic-card').classList.add('hidden');
+  document.getElementById('location-label').classList.remove('show');
 });
 await page.waitForTimeout(600);
 await page.screenshot({ path: 'screenshots/sand-cave-desktop.png' });
@@ -237,6 +275,15 @@ if (Math.abs(shotSpeed - 92) > 0.5) failures.push(`straight shot speed wrong: ${
 if (Math.abs(results.shooting.velYAfter - results.shooting.firstVel[1]) > 0.001) failures.push('player shot gained gravity drop');
 if (results.shooting.guideVisible) failures.push('dotted aim curve still visible');
 if (results.stonePickup !== 10) failures.push(`stone clump pickup failed: ${results.stonePickup}`);
+if (!results.rpg.questLogOpen || !results.rpg.questLogText.includes('Quest Log') || !results.rpg.questLogText.includes('Wormheart Sigil')) failures.push('RPG quest log/relic display failed');
+if (!(results.rpg.stats.sailSpeed > results.rpg.statsBeforeUpgrade.sailSpeed)) failures.push('sail upgrade did not raise sail stat');
+if (!(results.rpg.stats.waterCapacity > results.rpg.statsBeforeUpgrade.waterCapacity)) failures.push('board upgrade did not raise water capacity');
+if (!(results.rpg.stats.weaponDamage > results.rpg.statsBeforeUpgrade.weaponDamage)) failures.push('weapon upgrade did not raise weapon stat');
+if (results.rpg.stats.upgrades.sail !== 1 || results.rpg.stats.upgrades.board !== 1 || results.rpg.stats.upgrades.weapon !== 1) failures.push('upgrade counts wrong');
+if (results.rpg.npcTalks < 1 || !(results.rpg.hpAfterNpc > 40)) failures.push('camp NPC talk/heal failed');
+if (!results.rpg.bossRewardClaimed || !results.rpg.stats.relics.some((r) => r.id === 'wormheart-sigil')) failures.push('sandworm boss reward missing');
+if (!results.rpg.stats.relics.some((r) => r.id === 'whisper-relic') || !results.rpg.stats.relics.some((r) => r.id === 'route-map')) failures.push('cave/traveler relics missing');
+if (!(results.rpg.performance.pixelRatio <= 1.5)) failures.push(`pixel ratio cap too high: ${results.rpg.performance.pixelRatio}`);
 if (errors.length) failures.push(`browser errors: ${errors.join(' | ')}`);
 if (failures.length) {
   console.error(`FAILURES:\n- ${failures.join('\n- ')}`);
