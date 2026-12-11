@@ -2300,16 +2300,15 @@ function updatePlayer(dt) {
   player.catapultArm.rotation.x = lerp(player.catapultArm.rotation.x, armTarget, 1 - Math.pow(0.000001, dt));
   player.loadedStone.visible = player.reload <= 0.08 && player.stones > 0;
 
-  // FIRST-PERSON CAMERA. The camera sits at the wanderer's eye height on
-  // the board and looks along the board heading plus the free-look offset
-  // (desktop mouse or mobile swipe). The eye is offset to the open side of
-  // the mast (board +x, screen-left) so the sail stays right of the aim
-  // line and the crosshair looks over open desert; the mast, sail, ropes
-  // and board edges stay in the frame. The head meshes are hidden because
-  // the camera is at head height. Roll leans with steering, bob is subtle.
+  // FIRST-PERSON CAMERA. The sail is hidden while playing: in first
+  // person it filled the screen and blocked the view. The thin mast, boom,
+  // ropes and board edges stay in the frame for steering feedback.
+  // The head meshes are hidden because the camera is at head height.
+  // Roll leans with steering, bob is subtle.
+  player.sail.visible = false;
   for (const m of player.headMeshes || []) m.visible = false;
   const lookOffset = fpLookYaw;
-  const lookPitch = clamp(fpPitch, -0.55, 0.5);
+  const lookPitch = clamp(fpPitch, -0.85, 1.25);
   cameraYaw = Math.atan2(Math.sin(player.heading + lookOffset), Math.cos(player.heading + lookOffset));
   const eyeLocal = { x: 0.35, y: 2.32, z: -0.3 };
   // The eye rides on the tilting board: apply the bank and terrain pitch
@@ -2345,10 +2344,8 @@ function updatePlayer(dt) {
     Math.cos(cameraYaw) * Math.cos(lookPitch),
   );
   camera.lookAt(eye.clone().addScaledVector(viewDir, 10));
-  // Roll with the board's bank: your head is on the board, so the mast and
-  // sail stay fixed in the frame and the horizon rolls instead. Without
-  // this, a hard turn swings the sail across the crosshair. The old small
-  // steer-only lean is replaced by the real bank angle.
+  // Roll with the board's bank: your head is on the board, so the mast
+  // stays fixed in the frame and the horizon rolls instead.
   camera.rotateZ(player.tilt.rotation.z);
 
   $('speed-value').textContent = Math.round(Math.abs(player.speed) * 3.6);
@@ -2899,10 +2896,10 @@ window.addEventListener('mousemove', (event) => {
   // it, dragging while firing looks around. The crosshair stays centred.
   if (document.pointerLockElement === renderer.domElement) {
     fpLookYaw = clamp(fpLookYaw - (event.movementX || 0) * 0.0023, -1.35, 1.35);
-    fpPitch = clamp(fpPitch - (event.movementY || 0) * 0.0023, -0.55, 0.5);
+    fpPitch = clamp(fpPitch - (event.movementY || 0) * 0.0023, -0.85, 1.25);
   } else if (heldFire !== null) {
     fpLookYaw = clamp(fpLookYaw - (event.movementX || 0) * 0.003, -1.35, 1.35);
-    fpPitch = clamp(fpPitch - (event.movementY || 0) * 0.003, -0.55, 0.5);
+    fpPitch = clamp(fpPitch - (event.movementY || 0) * 0.003, -0.85, 1.25);
   }
 });
 window.addEventListener('mousedown', (event) => {
@@ -2978,7 +2975,9 @@ function animate() {
   }
 
   if (state.mode === 'start') {
-    // Start screen is the only third-person orbit view, so the head is shown.
+    // Start screen is the only third-person orbit view, so the head and
+    // sail are shown. The sail is hidden again once play starts.
+    player.sail.visible = true;
     for (const m of player.headMeshes || []) m.visible = true;
     const a = state.time * 0.12;
     camera.position.set(player.pos.x + Math.sin(a) * 17, player.pos.y + 7.2, player.pos.z + Math.cos(a) * 17);
@@ -3021,6 +3020,7 @@ function animate() {
     updateParticles(dt);
     updateObjectiveMarker();
     if (state.mode === 'dead') {
+      player.sail.visible = true;
       player.tilt.rotation.z = lerp(player.tilt.rotation.z, 1.25, 1 - Math.pow(0.01, dt));
       camera.position.lerp(player.pos.clone().add(new THREE.Vector3(8, 6, 10)), 1 - Math.pow(0.01, dt));
       camera.lookAt(player.pos.x, player.pos.y + 1.4, player.pos.z);
@@ -3101,8 +3101,8 @@ function init() {
     shooting: { stoneSpeed: SHOT_SPEED, firePotSpeed: FIRE_POT_SPEED, stoneReload: STONE_RELOAD, firePotReload: FIRE_POT_RELOAD, gravity: 0 },
     oases: OASES.map((oasis) => ({ id: oasis.id, name: oasis.place.name, trap: oasis.trap, x: oasis.place.x, z: oasis.place.z })),
     getCameraYaw: () => cameraYaw,
-    getCameraPitch: () => clamp(fpPitch, -0.55, 0.5),
-    getView: () => ({ mode: 'first-person', yaw: cameraYaw, pitch: clamp(fpPitch, -0.55, 0.5), eyeHeight: 2.32 }),
+    getCameraPitch: () => clamp(fpPitch, -0.85, 1.25),
+    getView: () => ({ mode: 'first-person', yaw: cameraYaw, pitch: clamp(fpPitch, -0.85, 1.25), eyeHeight: 2.32 }),
     cactusSummary: () => ({ total: cacti.length, shooters: cacti.filter((c) => c.shooter).length, range: 22 }),
   };
   animate();
