@@ -70,7 +70,36 @@ function terrainHeight(x, z) {
   h += smoothstep(184, 242, d) * 26;
   return h;
 }
-const groundY = (x, z) => terrainHeight(x, z);
+// Terrain height is sampled dozens of times per frame (aim march, wind sand,
+// movement, camera). Cache it once at load on a 257x257 grid over the whole
+// playfield and bilinear-sample it: same dunes to within a few centimetres,
+// without the per-frame fbm/trig cost. Outside the grid, fall back to the
+// exact function.
+const HEIGHT_GRID = 257;
+const HEIGHT_HALF = 270;
+const HEIGHT_STEP = (HEIGHT_HALF * 2) / (HEIGHT_GRID - 1);
+let heightGrid = null;
+function buildHeightGrid() {
+  heightGrid = new Float32Array(HEIGHT_GRID * HEIGHT_GRID);
+  for (let j = 0; j < HEIGHT_GRID; j++) {
+    for (let i = 0; i < HEIGHT_GRID; i++) {
+      heightGrid[j * HEIGHT_GRID + i] = terrainHeight(-HEIGHT_HALF + i * HEIGHT_STEP, -HEIGHT_HALF + j * HEIGHT_STEP);
+    }
+  }
+}
+const groundY = (x, z) => {
+  if (!heightGrid) return terrainHeight(x, z);
+  const fx = (x + HEIGHT_HALF) / HEIGHT_STEP;
+  const fz = (z + HEIGHT_HALF) / HEIGHT_STEP;
+  if (fx < 0 || fz < 0 || fx > HEIGHT_GRID - 1 || fz > HEIGHT_GRID - 1) return terrainHeight(x, z);
+  const ix = Math.floor(fx), iz = Math.floor(fz);
+  const tx = fx - ix, tz = fz - iz;
+  const i00 = heightGrid[iz * HEIGHT_GRID + ix];
+  const i10 = heightGrid[iz * HEIGHT_GRID + Math.min(ix + 1, HEIGHT_GRID - 1)];
+  const i01 = heightGrid[Math.min(iz + 1, HEIGHT_GRID - 1) * HEIGHT_GRID + ix];
+  const i11 = heightGrid[Math.min(iz + 1, HEIGHT_GRID - 1) * HEIGHT_GRID + Math.min(ix + 1, HEIGHT_GRID - 1)];
+  return lerp(lerp(i00, i10, tx), lerp(i01, i11, tx), tz);
+};
 function distanceToSegment(px, pz, ax, az, bx, bz) {
   const dx = bx - ax, dz = bz - az;
   const t = clamp(((px - ax) * dx + (pz - az) * dz) / (dx * dx + dz * dz), 0, 1);
@@ -172,7 +201,7 @@ const sphere = (r, material, x, y, z, parent, w = 16, h = 12) => mesh(new THREE.
 const addCollider = (x, z, r, label = 'obstacle') => colliders.push({ x, z, r, label });
 
 function buildTerrain() {
-  const size = 540, segments = 176;
+  const size = 540, segments = 152;
   const geo = new THREE.PlaneGeometry(size, size, segments, segments);
   geo.rotateX(-Math.PI / 2);
   const pos = geo.attributes.position;
@@ -319,7 +348,7 @@ function buildNature() {
     dummy.updateMatrix();
     ribs.setMatrixAt(i, dummy.matrix);
   }
-  ribs.castShadow = true; ribs.receiveShadow = true; scene.add(ribs);
+  ribs.castShadow = false; ribs.receiveShadow = true; scene.add(ribs);
 }
 
 let palmTrunkGeometry = null;
@@ -454,6 +483,16 @@ function buildLandmarks() {
   const keeperStaff = cylinder(0.035, 0.045, 2.2, materials.darkWood, 0.55, 1.15, 0, keeper, 7);
   keeperStaff.rotation.z = -0.12;
   sphere(0.14, materials.gold, 0.68, 2.28, 0, keeper, 10, 8);
+  // Gold marker over Keeper Sef: the first-minute teacher was missable, with
+  // no sign he gives the trap warning and a heal. It hides after the first talk.
+  const keeperMarker = mesh(new THREE.OctahedronGeometry(0.34, 0), new THREE.MeshStandardMaterial({ color: 0xffd166, emissive: 0xa85b00, emissiveIntensity: 1.6, roughness: 0.3 }), camp.x + 4, keeperY + 3.2, camp.z - 6, scene);
+  keeperMarker.scale.y = 1.5;
+  keeperMarker.castShadow = false;
+  animated.push((t) => {
+    keeperMarker.visible = state.npcTalks === 0;
+    keeperMarker.rotation.y = t * 2;
+    keeperMarker.position.y = keeperY + 3.2 + Math.sin(t * 2.4) * 0.18;
+  });
   animated.push((t) => { keeper.position.y = keeperY + Math.abs(Math.sin(t * 1.8)) * 0.04; keeper.rotation.y = Math.sin(t * 0.7) * 0.18; });
   addCollider(camp.x + 4, camp.z - 6, 0.65, 'Keeper Sef');
 
@@ -671,6 +710,8 @@ const buzzards = [];
 const caves = [];
 const miniMissions = {
   shards: { id: 'shards', title: 'Sun Shards', found: 0, needed: 3, complete: false, spots: [{ x: -28, z: 44 }, { x: -88, z: 6 }, { x: 74, z: 104 }], markers: [] },
+  glassShards: { id: 'glassShards', title: 'Glass Shards', found: 0, needed: 3, complete: false, spots: [{ x: -152, z: 58 }, { x: -132, z: 78 }, { x: -146, z: 46 }], markers: [] },
+  tornadoRides: { id: 'tornadoRides', title: 'Tornado Rides', found: 0, needed: 2, complete: false },
   caveRelic: { id: 'caveRelic', title: 'Whisper Cave Relic', complete: false },
   traveler: { id: 'traveler', title: 'Traveler Supplies', complete: false },
   windRings: { id: 'windRings', title: 'Wind Rings', found: 0, needed: 3, complete: false, spots: [{ x: -18, z: 18 }, { x: 58, z: 78 }, { x: -96, z: -58 }], markers: [] },
@@ -737,6 +778,7 @@ const particleData = Array.from({ length: particleCapacity }, () => ({ life: 0, 
 let particleCursor = 0;
 let particlePoints = null;
 let windSand = null;
+let windFrame = 0;
 function buildParticles() {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(particlePositions, 3));
@@ -746,7 +788,7 @@ function buildParticles() {
   particlePoints.frustumCulled = false;
   scene.add(particlePoints);
 
-  const count = 850;
+  const count = 600;
   const pos = new Float32Array(count * 3);
   for (let i = 0; i < count; i++) {
     pos[i * 3] = rand(-75, 75);
@@ -759,8 +801,9 @@ function buildParticles() {
   windSand.frustumCulled = false;
   scene.add(windSand);
 }
+const spawnColor = new THREE.Color();
 function spawnParticles(pos, count, colorHex, speed = 4, life = 0.65, gravity = -5, up = 0.75) {
-  const color = new THREE.Color(colorHex);
+  const color = spawnColor.set(colorHex);
   for (let n = 0; n < count; n++) {
     const i = particleCursor;
     particleCursor = (particleCursor + 1) % particleCapacity;
@@ -783,13 +826,14 @@ function spawnParticles(pos, count, colorHex, speed = 4, life = 0.65, gravity = 
   }
 }
 function updateParticles(dt) {
+  // Cheap linear drag approximation instead of Math.pow per particle.
   for (let i = 0; i < particleCapacity; i++) {
     const p = particleData[i];
     if (p.life <= 0) continue;
     p.life -= dt;
     if (p.life <= 0) { particlePositions[i * 3 + 1] = -100; continue; }
     p.vy += p.gravity * dt;
-    const drag = Math.pow(p.drag, dt * 60);
+    const drag = Math.max(0, 1 - (1 - p.drag) * dt * 60);
     p.vx *= drag; p.vy *= drag; p.vz *= drag;
     particlePositions[i * 3] += p.vx * dt;
     particlePositions[i * 3 + 1] += p.vy * dt;
@@ -798,6 +842,7 @@ function updateParticles(dt) {
   particlePoints.geometry.attributes.position.needsUpdate = true;
   particlePoints.geometry.attributes.color.needsUpdate = true;
   if (windSand) {
+    windFrame++;
     const arr = windSand.geometry.attributes.position.array;
     const wx = Math.sin(state.windAngle) * (7 + state.gust * 10);
     const wz = Math.cos(state.windAngle) * (7 + state.gust * 10);
@@ -808,9 +853,13 @@ function updateParticles(dt) {
       const dx = arr[i] - player.pos.x, dz = arr[i + 2] - player.pos.z;
       if (Math.abs(dx) > 82) arr[i] = player.pos.x - Math.sign(dx) * 78;
       if (Math.abs(dz) > 82) arr[i + 2] = player.pos.z - Math.sign(dz) * 78;
-      const ground = groundY(arr[i], arr[i + 2]);
-      if (arr[i + 1] < ground + 0.25) arr[i + 1] = ground + rand(0.4, 5);
-      if (arr[i + 1] > ground + 18) arr[i + 1] = ground + rand(0.5, 4);
+      // Ground check only one third of the grains per frame (staggered);
+      // grains drift slowly, so a 3-frame-old floor is invisible.
+      if ((i / 3) % 3 === windFrame % 3) {
+        const ground = groundY(arr[i], arr[i + 2]);
+        if (arr[i + 1] < ground + 0.25) arr[i + 1] = ground + rand(0.4, 5);
+        if (arr[i + 1] > ground + 18) arr[i + 1] = ground + rand(0.5, 4);
+      }
     }
     windSand.geometry.attributes.position.needsUpdate = true;
   }
@@ -993,6 +1042,15 @@ function createMiniMissions() {
     beam.castShadow = false;
     miniMissions.shards.markers.push({ ...spot, marker, beam, taken: false });
   }
+  for (const spot of miniMissions.glassShards.spots) {
+    const y = groundY(spot.x, spot.z);
+    const marker = mesh(new THREE.OctahedronGeometry(0.62, 0), new THREE.MeshStandardMaterial({ color: 0x8ee8ff, emissive: 0x147a99, emissiveIntensity: 1.5, roughness: 0.3, flatShading: true }), spot.x, y + 1.7, spot.z, scene);
+    marker.scale.y = 1.6;
+    marker.castShadow = false;
+    const beam = cylinder(0.05, 0.24, 7, new THREE.MeshBasicMaterial({ color: 0x8ee8ff, transparent: true, opacity: 0.2, blending: THREE.AdditiveBlending, depthWrite: false }), spot.x, y + 4.8, spot.z, scene, 10);
+    beam.castShadow = false;
+    miniMissions.glassShards.markers.push({ ...spot, marker, beam, taken: false });
+  }
   for (const spot of miniMissions.windRings.spots) {
     const y = groundY(spot.x, spot.z);
     const ring = mesh(new THREE.TorusGeometry(2.7, 0.16, 10, 36), new THREE.MeshStandardMaterial({ color: 0x8ee8ff, emissive: 0x147a99, emissiveIntensity: 1.1, roughness: 0.35 }), spot.x, y + 2.8, spot.z, scene);
@@ -1026,6 +1084,23 @@ function updateMiniMissions(dt) {
       updateHud();
     }
   }
+  for (const shard of miniMissions.glassShards.markers) {
+    if (shard.taken) continue;
+    shard.marker.rotation.y += dt * 2.6;
+    shard.marker.position.y = groundY(shard.x, shard.z) + 1.7 + Math.sin(state.time * 2.8 + shard.x) * 0.22;
+    if (Math.hypot(player.pos.x - shard.x, player.pos.z - shard.z) < 3.4) {
+      shard.taken = true;
+      shard.marker.visible = false;
+      shard.beam.visible = false;
+      miniMissions.glassShards.found++;
+      player.stones += 4;
+      spawnParticles(shard.marker.position.clone(), 36, 0x8ee8ff, 4.5, 0.75, -3);
+      if (miniMissions.glassShards.found >= miniMissions.glassShards.needed) { grantRelic('glassheart-charm', 'Glassheart Charm', 'Health +15.', () => { player.maxHp += 15; healPlayer(15); }); completeMiniMission(miniMissions.glassShards, 'Glassheart Charm gained.', 40); }
+      else showToast(`<strong>Glass shard ${miniMissions.glassShards.found}/3.</strong> +4 stones.`, 3.2);
+      healPlayer(8);
+      updateHud();
+    }
+  }
   for (const ring of miniMissions.windRings.markers) {
     if (ring.taken) continue;
     ring.marker.rotation.z += dt * 0.8;
@@ -1044,8 +1119,8 @@ function updateMiniMissions(dt) {
   }
 }
 function miniMissionSummary() {
-  const done = [miniMissions.shards, miniMissions.caveRelic, miniMissions.traveler, miniMissions.windRings].filter((m) => m.complete).length;
-  return `Side ${done}/4 · Shards ${miniMissions.shards.found}/3 · Rings ${miniMissions.windRings.found}/3`;
+  const done = [miniMissions.shards, miniMissions.glassShards, miniMissions.caveRelic, miniMissions.traveler, miniMissions.windRings, miniMissions.tornadoRides].filter((m) => m.complete).length;
+  return `Side ${done}/6 · Shards ${miniMissions.shards.found}/3 · Glass ${miniMissions.glassShards.found}/3 · Rings ${miniMissions.windRings.found}/3 · Rides ${miniMissions.tornadoRides.found}/2`;
 }
 function getStats() {
   return {
@@ -1083,9 +1158,11 @@ function renderQuestLog(force = false) {
   ];
   const sideQuests = [
     { title: 'Sun Shards', detail: `${miniMissions.shards.found}/3 found. Reward: Sunspun Charm`, complete: miniMissions.shards.complete },
+    { title: 'Glass Shards', detail: `${miniMissions.glassShards.found}/3 found at Glass Dunes. Reward: Glassheart Charm`, complete: miniMissions.glassShards.complete },
     { title: 'Whisper Cave Relic', detail: 'Reward: Whisper Relic, weapon damage up', complete: miniMissions.caveRelic.complete },
     { title: 'Traveler Supplies', detail: 'Reward: Route Map, handling up', complete: miniMissions.traveler.complete },
     { title: 'Wind Rings', detail: `${miniMissions.windRings.found}/3 passed. Reward: Zephyr Loop`, complete: miniMissions.windRings.complete },
+    { title: 'Tornado Rides', detail: `${miniMissions.tornadoRides.found}/2 rides. Reward: Storm Sail`, complete: miniMissions.tornadoRides.complete },
   ];
   const signature = JSON.stringify([state.questStage, state.questComplete, stats, sideQuests]);
   if (!force && signature === questLogSignature) return;
@@ -1112,6 +1189,9 @@ function createBurrower(x, z) {
   const group = new THREE.Group();
   const y = groundY(x, z);
   group.position.set(x, y - 2.6, z);
+  // Dormant maws stay buried and hidden: ~31 meshes each that the GPU
+  // never needs to draw until one wakes. Visibility is toggled in updateBurrowers.
+  group.visible = false;
   scene.add(group);
   const bodyMat = new THREE.MeshStandardMaterial({ color: 0x8a5a3b, roughness: 0.92 });
   const bellyMat = new THREE.MeshStandardMaterial({ color: 0xd9b77c, roughness: 0.9 });
@@ -1245,6 +1325,8 @@ function createBuzzards() {
   createBuzzard(PLACES.watchtower.x + 10, PLACES.watchtower.z - 8);
   createBuzzard(PLACES.emberOutpost.x - 12, PLACES.emberOutpost.z + 10);
   createBuzzard(PLACES.glassDunes.x + 12, PLACES.glassDunes.z - 10);
+  createBuzzard(PLACES.hollowCave.x - 12, PLACES.hollowCave.z + 10);
+  createBuzzard(PLACES.ruins.x - 16, PLACES.ruins.z + 12);
 }
 
 function createMimic() {
@@ -1340,8 +1422,8 @@ function createTornado(x, z) {
   funnel.rotation.x = Math.PI;
   funnel.castShadow = false;
   const rings = [];
-  for (let i = 0; i < 7; i++) {
-    const ring = mesh(new THREE.TorusGeometry(0.75 + i * 0.42, 0.09, 6, 32), new THREE.MeshBasicMaterial({ color: 0xfff0bd, transparent: true, opacity: 0.42, depthWrite: false }), 0, 1.2 + i * 2.25, 0, group);
+  for (let i = 0; i < 5; i++) {
+    const ring = mesh(new THREE.TorusGeometry(0.75 + i * 0.55, 0.09, 6, 32), new THREE.MeshBasicMaterial({ color: 0xfff0bd, transparent: true, opacity: 0.42, depthWrite: false }), 0, 1.2 + i * 2.9, 0, group);
     ring.rotation.x = Math.PI / 2;
     ring.castShadow = false;
     rings.push(ring);
@@ -1453,6 +1535,15 @@ function respawn() {
   player.vy = 0;
   player.airborne = false;
   player.invulnT = 2;
+  // Dying mid-fight used to leave the worm frozen far away; park it back
+  // under Mirage Oasis so the rematch starts clean instead of healing off-screen.
+  if (mimic && !mimic.dead && !['dormant', 'calm'].includes(mimic.state)) {
+    mimic.state = 'calm';
+    mimic.stateT = 0;
+    mimic.pos.set(mimic.home.x, mimic.home.y - 24, mimic.home.z);
+    mimic.group.visible = false;
+    $('mimic-card').classList.add('hidden');
+  }
   if (state.questStage === 1) setQuest(0);
   if (state.questStage === 5) setQuest(mimic?.dead ? 4 : 2);
   state.mode = 'playing';
@@ -1752,6 +1843,8 @@ function triggerMimic() {
   mimic.revealed = true;
   mimic.group.visible = false;
   mimic.pos.set(mimic.home.x, mimic.home.y - 24, mimic.home.z);
+  audio.roar();
+  state.shake = Math.max(state.shake, 0.3);
   setTrapOasisClosed(0.02);
   $('mimic-card').classList.remove('hidden');
   showToast('<strong>The oasis closes shut.</strong> Something huge is under the pool.', 4.5);
@@ -1872,30 +1965,37 @@ function interact() {
   updateHud();
 }
 
+const hudCache = {};
+function setHudText(id, value) {
+  if (hudCache[id] !== value) { hudCache[id] = value; $(id).textContent = value; }
+}
+function setHudWidth(id, value) {
+  if (hudCache[id] !== value) { hudCache[id] = value; $(id).style.width = value; }
+}
 function updateHud() {
-  $('health-fill').style.width = `${clamp(player.hp / player.maxHp * 100, 0, 100)}%`;
-  $('health-text').textContent = `${Math.ceil(player.hp)} / ${player.maxHp}`;
-  $('water-fill').style.width = `${clamp(player.water / player.waterCapacity * 100, 0, 100)}%`;
-  $('water-text').textContent = `${Math.round(player.water)} / ${player.waterCapacity}`;
-  $('xp-fill').style.width = `${clamp(player.xp / player.xpNext * 100, 0, 100)}%`;
-  $('player-level').textContent = `Level ${player.level} · XP ${player.xp}/${player.xpNext}`;
+  setHudWidth('health-fill', `${clamp(player.hp / player.maxHp * 100, 0, 100)}%`);
+  setHudText('health-text', `${Math.ceil(player.hp)} / ${player.maxHp}`);
+  setHudWidth('water-fill', `${clamp(player.water / player.waterCapacity * 100, 0, 100)}%`);
+  setHudText('water-text', `${Math.round(player.water)} / ${player.waterCapacity}`);
+  setHudWidth('xp-fill', `${clamp(player.xp / player.xpNext * 100, 0, 100)}%`);
+  setHudText('player-level', `Level ${player.level} · XP ${player.xp}/${player.xpNext}`);
   const stats = getStats();
-  $('stat-sail').textContent = stats.sailSpeed;
-  $('stat-handling').textContent = `${stats.handling}%`;
-  $('stat-weapon').textContent = stats.weaponDamage;
-  $('stat-water-cap').textContent = stats.waterCapacity;
-  $('score').textContent = state.score;
-  $('stone-count').textContent = player.stones;
-  $('fire-count').textContent = player.firePots;
+  setHudText('stat-sail', stats.sailSpeed);
+  setHudText('stat-handling', `${stats.handling}%`);
+  setHudText('stat-weapon', stats.weaponDamage);
+  setHudText('stat-water-cap', stats.waterCapacity);
+  setHudText('score', state.score);
+  setHudText('stone-count', player.stones);
+  setHudText('fire-count', player.firePots);
   const quest = questInfo();
-  $('quest-title').textContent = quest.title;
-  $('quest-text').textContent = quest.text;
+  setHudText('quest-title', quest.title);
+  setHudText('quest-text', quest.text);
   const questDistance = quest.target ? Math.round(Math.hypot(quest.target.x - player.pos.x, quest.target.z - player.pos.z)) : null;
-  $('quest-progress').textContent = `${quest.progress || ''}${questDistance !== null ? ` · ${questDistance} m` : ''} · ${miniMissionSummary()}`;
+  setHudText('quest-progress', `${quest.progress || ''}${questDistance !== null ? ` · ${questDistance} m` : ''} · ${miniMissionSummary()}`);
   renderQuestLog();
   if (mimic && mimic.revealed && !mimic.dead && mimic.state !== 'calm') {
     $('mimic-card').classList.remove('hidden');
-    $('mimic-fill').style.width = `${clamp(mimic.hp / mimic.maxHp * 100, 0, 100)}%`;
+    setHudWidth('mimic-fill', `${clamp(mimic.hp / mimic.maxHp * 100, 0, 100)}%`);
   } else {
     $('mimic-card').classList.add('hidden');
   }
@@ -1970,6 +2070,12 @@ function drawMinimap() {
     if (shard.taken) continue;
     const [x, y] = toMap(shard.x, shard.z);
     ctx.fillStyle = '#ffd166';
+    ctx.beginPath(); ctx.arc(x, y, 3.5, 0, Math.PI * 2); ctx.fill();
+  }
+  for (const shard of miniMissions.glassShards.markers) {
+    if (shard.taken) continue;
+    const [x, y] = toMap(shard.x, shard.z);
+    ctx.fillStyle = '#8ee8ff';
     ctx.beginPath(); ctx.arc(x, y, 3.5, 0, Math.PI * 2); ctx.fill();
   }
   for (const cave of caves) {
@@ -2216,6 +2322,7 @@ function updateBurrowers(dt) {
       if (state.mode === 'playing' && dist < enemy.aggroRadius) {
         enemy.state = 'emerging';
         enemy.stateT = 0;
+        enemy.group.visible = true;
         enemy.mound.visible = false;
         spawnParticles(enemy.home.clone().add(new THREE.Vector3(0, 0.6, 0)), 60, 0xe8c48a, 6.5, 0.85, -5, 1);
         showToast('<strong>Something bursts from the sand.</strong> Leave its zone and it will calm down.', 2.8);
@@ -2247,6 +2354,7 @@ function updateBurrowers(dt) {
         enemy.pos.y -= dt * 2.8;
         if (enemy.pos.y < groundY(enemy.pos.x, enemy.pos.z) - 2.55) {
           enemy.state = 'dormant';
+          enemy.group.visible = false;
           enemy.hp = Math.min(enemy.maxHp, enemy.hp + 30);
           enemy.pos.copy(enemy.home); enemy.pos.y -= 2.6;
           enemy.mound.visible = true;
@@ -2421,6 +2529,11 @@ function updateMimic(dt) {
       mimic.stateT = 0;
       mimic.group.visible = true;
       mimic.heading = Math.atan2(player.pos.x - mimic.home.x, player.pos.z - mimic.home.z);
+      // Eruption is the set piece: roar, shake, and a sand burst, not just a toast.
+      audio.roar();
+      state.shake = Math.max(state.shake, 0.55);
+      spawnParticles(mimic.home.clone().add(new THREE.Vector3(0, 2, 0)), 160, 0xe8c48a, 11, 1.1, -5, 1.4);
+      spawnParticles(mimic.home.clone().add(new THREE.Vector3(0, 3, 0)), 60, 0x5ee7ff, 8, 1, -7, 1.4);
       showToast('<strong>Giant sandworm.</strong> Sail. Dodge. Shoot it straight.', 5);
       showLocation('Giant Sandworm');
       audio.roar();
@@ -2469,6 +2582,9 @@ function updateMimic(dt) {
       mimic.lungeT = 0.72;
       mimic.attackCd = 2.7;
       audio.roar();
+      // Lunge telegraph beyond the toast: shake plus eyes flashing red.
+      state.shake = Math.max(state.shake, 0.28);
+      mimic.eyes.forEach(({ eye }) => eye.material.emissive.setHex(0xdd1122));
       showToast('<strong>The sandworm lunges.</strong> Dash sideways.', 2.2);
     }
     if (dist < 9.5 && mimic.attackCd <= 0.4) {
@@ -2483,6 +2599,11 @@ function updateMimic(dt) {
   }
   mimic.group.rotation.y = mimic.heading;
   mimic.group.scale.setScalar(mimic.flashT > 0 ? 1.025 : 1);
+  // Eyes cool back down once the lunge ends.
+  if (mimic.lungeT <= 0) mimic.eyes.forEach(({ eye }) => eye.material.emissive.setHex(0x000000));
+  // Ground tremor while the worm is close: the fight should feel huge even
+  // when the head is off-screen.
+  if (mimic.state === 'chase' && mimic.pos.distanceTo(player.pos) < 16) state.shake = Math.max(state.shake, 0.1);
   const chomp = 0.5 + Math.sin(state.time * (mimic.lungeT > 0 ? 13 : 6.5)) * 0.5;
   mimic.mouth.scale.setScalar(0.92 + chomp * 0.16);
   mimic.tongue.position.z = 7.85 + chomp * 0.55;
@@ -2537,7 +2658,11 @@ function updateTornadoes(dt) {
         player.speed = Math.max(player.speed, 24);
         player.heading += rand(-0.55, 0.55);
         state.score += 60;
-        showToast('<strong>Tornado shortcut.</strong> +60', 2.4);
+        miniMissions.tornadoRides.found++;
+        if (!miniMissions.tornadoRides.complete && miniMissions.tornadoRides.found >= miniMissions.tornadoRides.needed) {
+          grantRelic('storm-sail', 'Storm Sail', 'Sail speed +8%.', () => { player.sailMul += 0.08; });
+          completeMiniMission(miniMissions.tornadoRides, 'Storm Sail gained.', 45);
+        } else showToast('<strong>Tornado shortcut.</strong> +60', 2.4);
         audio.roar();
         spawnParticles(player.pos.clone(), 70, 0xffe2a8, 8, 0.9, 1.5, 1.2);
       }
@@ -2740,6 +2865,9 @@ function updateObjectiveMarker() {
   objectiveMarker.rotation.y = state.time * 1.8;
 }
 let minimapTimer = 0;
+let playTime = 0;
+let campHintShown = false;
+let brakeHintShown = false;
 const clock = new THREE.Clock();
 function animate() {
   requestAnimationFrame(animate);
@@ -2767,6 +2895,16 @@ function animate() {
     updateTornadoes(dt);
     updateParticles(dt);
   } else if (state.mode === 'playing') {
+    playTime += dt;
+    // First-minute staged prompts: the start screen alone was not enough.
+    if (!campHintShown && playTime > 14 && Math.abs(player.speed) < 3 && Math.hypot(player.pos.x - PLACES.camp.x, player.pos.z - PLACES.camp.z) < 16) {
+      campHintShown = true;
+      showToast('<strong>Still at camp?</strong> Hold W to catch the wind, then follow the gold marker to Sun Oasis.', 5);
+    }
+    if (!brakeHintShown && state.questStage === 0 && Math.abs(player.speed) > 12 && Math.hypot(player.pos.x - PLACES.sunOasis.x, player.pos.z - PLACES.sunOasis.z) < 42) {
+      brakeHintShown = true;
+      showToast('<strong>Water ahead.</strong> Hold S to brake, then press E at the water edge.', 5);
+    }
     updatePlayer(dt);
     updateProjectiles(dt);
     updateBurrowers(dt);
@@ -2780,11 +2918,11 @@ function animate() {
     updateParticles(dt);
     updateObjectiveMarker();
     updateCompass();
-    updateEnemyBars();
     minimapTimer -= dt;
     if (minimapTimer <= 0) {
       minimapTimer = 0.12;
       drawMinimap();
+      updateEnemyBars();
     }
   } else {
     updateParticles(dt);
@@ -2800,10 +2938,25 @@ function animate() {
   renderer.render(scene, camera);
 }
 
+// Small decor does not need to cast shadows: the shadow pass was drawing
+// hundreds of tiny meshes twice. Keep shadows on the big shapes (palms,
+// tents, columns, tower, cave shells, oasis rims) and turn them off for
+// anything smaller than ~0.9 units. Runs after landmarks are built, before
+// the player and enemies exist, so hero/enemy shadows are untouched.
+function pruneSmallShadows() {
+  scene.traverse((obj) => {
+    if (!obj.isMesh || !obj.castShadow || !obj.geometry) return;
+    if (!obj.geometry.boundingSphere) obj.geometry.computeBoundingSphere();
+    if (obj.geometry.boundingSphere.radius < 0.9) obj.castShadow = false;
+  });
+}
+
 function init() {
+  buildHeightGrid();
   buildTerrain();
   buildNature();
   buildLandmarks();
+  pruneSmallShadows();
   buildParticles();
   createPlayer();
   createAimMarker();
