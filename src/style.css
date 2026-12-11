@@ -31,7 +31,8 @@ button { font: inherit; }
 }
 #sun-glare { position: fixed; inset: 0; pointer-events: none; z-index: 2; background: radial-gradient(circle at 78% 12%, rgba(255,246,190,0.3), transparent 28%), radial-gradient(circle at center, transparent 62%, rgba(95,48,10,0.2) 100%); }
 #damage-flash { position: fixed; inset: 0; pointer-events: none; z-index: 3; opacity: 0; background: radial-gradient(circle, transparent 46%, rgba(255,54,40,0.52)); transition: opacity 90ms ease; }
-#crosshair { position: fixed; z-index: 8; width: 26px; height: 26px; margin: -13px 0 0 -13px; pointer-events: none; border: 2px solid rgba(255,248,232,0.92); border-radius: 50%; box-shadow: 0 0 0 1px rgba(80,40,0,0.35), 0 0 14px rgba(255,180,84,0.45); }
+#crosshair { position: fixed; left: 50%; top: 50%; z-index: 8; width: 26px; height: 26px; margin: -13px 0 0 -13px; pointer-events: none; border: 2px solid rgba(255,248,232,0.92); border-radius: 50%; box-shadow: 0 0 0 1px rgba(80,40,0,0.35), 0 0 14px rgba(255,180,84,0.45); }
+#crosshair.hit { border-color: #ffd166; transform: scale(1.3); }
 #crosshair::before, #crosshair::after { content: ""; position: absolute; background: rgba(255,248,232,0.95); }
 #crosshair::before { left: 50%; top: -6px; width: 2px; height: 34px; transform: translateX(-50%); }
 #crosshair::after { top: 50%; left: -6px; height: 2px; width: 34px; transform: translateY(-50%); }

@@ -938,10 +938,14 @@ function createPlayer() {
   torso.scale.z = 0.78;
   const belt = mesh(new THREE.TorusGeometry(0.42, 0.07, 7, 18), materials.gold, 0, 0.52, 0, wanderer);
   belt.rotation.x = Math.PI / 2;
-  sphere(0.31, skin, 0, 1.72, 0, wanderer, 18, 14);
+  const headMesh = sphere(0.31, skin, 0, 1.72, 0, wanderer, 18, 14);
   const turban = mesh(new THREE.TorusGeometry(0.31, 0.14, 8, 18), scarfMat, 0, 1.88, 0, wanderer);
   turban.rotation.x = Math.PI / 2;
-  sphere(0.25, scarfMat, 0, 2.02, -0.03, wanderer, 14, 10).scale.y = 0.72;
+  const topKnot = sphere(0.25, scarfMat, 0, 2.02, -0.03, wanderer, 14, 10);
+  topKnot.scale.y = 0.72;
+  // First-person camera sits inside the head, so the head meshes are hidden
+  // while playing and shown again on the start-screen orbit view.
+  player.headMeshes = [headMesh, turban, topKnot];
   player.scarf = mesh(new THREE.PlaneGeometry(0.34, 1.35, 1, 6), scarfMat, 0, 1.48, -0.42, wanderer);
   player.scarf.rotation.x = 0.55;
   function arm(side) {
@@ -988,6 +992,21 @@ function createPlayer() {
 
   const waterSkin = sphere(0.34, new THREE.MeshStandardMaterial({ color: 0x2a9dcc, roughness: 0.55 }), -0.58, 0.72, -1.35, player.tilt, 12, 9);
   waterSkin.scale.set(0.8, 1.05, 0.8);
+  // Sail ropes the wanderer pulls to steer: right hand to the boom, left hand
+  // to the mast. Two static thin cylinders in board space, no new geometry
+  // per frame, so they cost two draw calls and read as the steering control.
+  const ropeMat = new THREE.MeshStandardMaterial({ color: 0x5b3410, roughness: 0.95 });
+  const makeRope = (ax, ay, az, bx, by, bz) => {
+    const a = new THREE.Vector3(ax, ay, az);
+    const b = new THREE.Vector3(bx, by, bz);
+    const len = a.distanceTo(b);
+    const rope = mesh(new THREE.CylinderGeometry(0.022, 0.022, len, 6), ropeMat, 0, 0, 0, player.tilt);
+    rope.position.copy(a).lerp(b, 0.5);
+    rope.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize());
+    return rope;
+  };
+  makeRope(0.16, 1.08, -0.48, 0.42, 1.06, 0.22);
+  makeRope(-0.72, 1.08, -0.48, -0.05, 1.7, 0.5);
   player.pos.y = groundY(player.pos.x, player.pos.z) + 0.12;
   player.root.position.copy(player.pos);
   player.root.rotation.y = player.heading;
@@ -1444,6 +1463,12 @@ const keys = new Set();
 const mouse = { x: initialViewport.width / 2, y: initialViewport.height / 2, down: false };
 let cameraYaw = Math.PI;
 let cameraPitch = 0.34;
+// First-person view: fpLookYaw/fpPitch are the desktop mouse-look offsets
+// from the board heading. Mobile swipe-to-look writes into the touch
+// adapter's look offsets instead (see updatePlayer).
+let fpLookYaw = 0;
+let fpPitch = -0.04;
+let fpBobPhase = 0;
 let aimPoint = new THREE.Vector3(0, 5, 35);
 const raycaster = new THREE.Raycaster();
 let aimMarker = null;
@@ -1531,6 +1556,8 @@ function respawn() {
   player.pos.set(0, groundY(0, 61) + 0.12, 61);
   player.heading = Math.PI;
   cameraYaw = Math.PI;
+  fpLookYaw = 0;
+  fpPitch = -0.04;
   player.speed = 0;
   player.vy = 0;
   player.airborne = false;
@@ -1561,6 +1588,11 @@ function damageMonster(monster, amount, hitPos, firePot = false) {
   monster.hp -= amount;
   monster.flashT = 0.16;
   monster.stunT = Math.max(monster.stunT || 0, firePot ? 1.15 : 0.42);
+  // Crosshair hit flash: the only hit feedback that is always in view in
+  // first person, on top of the damage number and particles.
+  const crosshairEl = $('crosshair');
+  crosshairEl.classList.add('hit');
+  setTimeout(() => crosshairEl.classList.remove('hit'), 130);
   spawnDamageNumber(hitPos.clone().add(new THREE.Vector3(0, 1.2, 0)), `${Math.round(amount)}`);
   spawnParticles(hitPos, firePot ? 42 : 24, firePot ? 0xff7a36 : 0xffd166, firePot ? 6.5 : 4.5, 0.72, -5);
   if (monster.type === 'burrower') {
@@ -1610,10 +1642,11 @@ function killMonster(monster) {
 }
 
 function updateAim() {
-  const view = viewportSize();
-  const aimX = mouse.x;
-  const aimY = mouse.y;
-  const ndc = new THREE.Vector2((aimX / view.width) * 2 - 1, -(aimY / view.height) * 2 + 1);
+  // First-person aim: the crosshair is fixed at screen centre, so aim is the
+  // ray straight out of the camera (the wanderer's eyes), not the mouse
+  // position. March it to the ground the same way as before so the catapult
+  // still fires at the point under the crosshair, clamped to 7..68 m.
+  const ndc = new THREE.Vector2(0, 0);
   raycaster.setFromCamera(ndc, camera);
   const origin = raycaster.ray.origin;
   const dir = raycaster.ray.direction;
@@ -2250,8 +2283,12 @@ function updatePlayer(dt) {
   player.sail.scale.x = 1 + Math.sin(state.time * 5.1) * 0.025;
   player.scarf.rotation.x = 0.55 + Math.sin(state.time * 6.2) * 0.16 + clamp(player.speed * 0.012, 0, 0.3);
   player.scarf.rotation.y = Math.sin(state.time * 4.4) * 0.22;
-  player.armL.rotation.x = -0.55 + Math.sin(state.time * 2.2) * 0.08 - player.steer * 0.18;
-  player.armR.rotation.x = -0.78 + Math.cos(state.time * 2.1) * 0.07 + player.steer * 0.14;
+  // Rope-pull steering: the arms pull in opposite directions when the
+  // board turns, so steering reads as hauling on the sail ropes.
+  player.armL.rotation.x = -0.55 + Math.sin(state.time * 2.2) * 0.08 - player.steer * 0.35;
+  player.armR.rotation.x = -0.78 + Math.cos(state.time * 2.1) * 0.07 + player.steer * 0.35;
+  player.armL.rotation.z = 0.38 - player.steer * 0.3;
+  player.armR.rotation.z = -0.28 + player.steer * 0.3;
   player.legL.rotation.x = -0.28 + player.steer * 0.16;
   player.legR.rotation.x = 0.34 - player.steer * 0.16;
 
@@ -2263,22 +2300,56 @@ function updatePlayer(dt) {
   player.catapultArm.rotation.x = lerp(player.catapultArm.rotation.x, armTarget, 1 - Math.pow(0.000001, dt));
   player.loadedStone.visible = player.reload <= 0.08 && player.stones > 0;
 
-  cameraYaw = angleLerp(cameraYaw, player.heading, 1 - Math.pow(0.0005, dt));
-  const camForward = new THREE.Vector3(Math.sin(cameraYaw), 0, Math.cos(cameraYaw));
-  const aspect = camera.aspect || 1.6;
-  const baseCamDist = aspect < 1.15 ? 15.2 : aspect < 1.45 ? 13.4 : 12.2;
-  const camDist = baseCamDist + Math.abs(player.speed) * 0.055;
-  const desiredCam = player.pos.clone().addScaledVector(camForward, -camDist);
-  desiredCam.y = player.pos.y + (aspect < 1.15 ? 7.0 : 5.8) + Math.abs(player.speed) * 0.025;
-  desiredCam.y = Math.max(desiredCam.y, groundY(desiredCam.x, desiredCam.z) + 2.1);
-  camera.position.lerp(desiredCam, 1 - Math.pow(0.00001, dt));
+  // FIRST-PERSON CAMERA. The camera sits at the wanderer's eye height on
+  // the board and looks along the board heading plus the free-look offset
+  // (desktop mouse or mobile swipe). The eye is offset to the open side of
+  // the mast (board +x, screen-left) so the sail stays right of the aim
+  // line and the crosshair looks over open desert; the mast, sail, ropes
+  // and board edges stay in the frame. The head meshes are hidden because
+  // the camera is at head height. Roll leans with steering, bob is subtle.
+  for (const m of player.headMeshes || []) m.visible = false;
+  const lookOffset = fpLookYaw;
+  const lookPitch = clamp(fpPitch, -0.55, 0.5);
+  cameraYaw = Math.atan2(Math.sin(player.heading + lookOffset), Math.cos(player.heading + lookOffset));
+  const eyeLocal = { x: 0.35, y: 2.32, z: -0.3 };
+  // The eye rides on the tilting board: apply the bank and terrain pitch
+  // to the eye offset before the heading rotation, so the rider leans
+  // with the board and the sail stays fixed relative to the eyes during
+  // a turn. Without this the bank swings the sail across the crosshair.
+  const tiltZ = player.tilt.rotation.z;
+  const tiltX = player.tilt.rotation.x;
+  // Tilt Euler XYZ applies Z first, then X.
+  const yAfterZ = eyeLocal.x * Math.sin(tiltZ) + eyeLocal.y * Math.cos(tiltZ);
+  const xAfterZ = eyeLocal.x * Math.cos(tiltZ) - eyeLocal.y * Math.sin(tiltZ);
+  const yAfterX = yAfterZ * Math.cos(tiltX) - eyeLocal.z * Math.sin(tiltX);
+  const zAfterX = yAfterZ * Math.sin(tiltX) + eyeLocal.z * Math.cos(tiltX);
+  const eye = new THREE.Vector3(
+    player.pos.x + xAfterZ * Math.cos(player.heading) + zAfterX * Math.sin(player.heading),
+    player.pos.y + yAfterX,
+    player.pos.z - xAfterZ * Math.sin(player.heading) + zAfterX * Math.cos(player.heading),
+  );
+  fpBobPhase += dt * Math.abs(player.speed) * 0.55;
+  const bobAmp = clamp(Math.abs(player.speed) / 24, 0, 1) * 0.035;
+  eye.y += Math.sin(fpBobPhase * 2) * bobAmp;
+  eye.x += Math.cos(fpBobPhase) * bobAmp * 0.4 * Math.cos(player.heading);
+  eye.z -= Math.cos(fpBobPhase) * bobAmp * 0.4 * Math.sin(player.heading);
+  camera.position.copy(eye);
   if (state.shake > 0) {
-    camera.position.x += rand(-state.shake, state.shake) * 0.22;
-    camera.position.y += rand(-state.shake, state.shake) * 0.16;
+    camera.position.x += rand(-state.shake, state.shake) * 0.08;
+    camera.position.y += rand(-state.shake, state.shake) * 0.06;
     state.shake = Math.max(0, state.shake - dt * 1.8);
   }
-  const look = player.pos.clone().addScaledVector(camForward, aspect < 1.15 ? 4.4 : 5.6).add(new THREE.Vector3(0, 1.9, 0));
-  camera.lookAt(look);
+  const viewDir = new THREE.Vector3(
+    Math.sin(cameraYaw) * Math.cos(lookPitch),
+    Math.sin(lookPitch),
+    Math.cos(cameraYaw) * Math.cos(lookPitch),
+  );
+  camera.lookAt(eye.clone().addScaledVector(viewDir, 10));
+  // Roll with the board's bank: your head is on the board, so the mast and
+  // sail stay fixed in the frame and the horizon rolls instead. Without
+  // this, a hard turn swings the sail across the crosshair. The old small
+  // steer-only lean is replaced by the real bank angle.
+  camera.rotateZ(player.tilt.rotation.z);
 
   $('speed-value').textContent = Math.round(Math.abs(player.speed) * 3.6);
   const windNames = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
@@ -2731,11 +2802,26 @@ function startGame() {
   audio.init();
   state.mode = 'playing';
   state.startedAt = performance.now();
+  // First-person reset: eyes forward, slight downward pitch so the board
+  // nose and ropes read in the lower frame.
+  fpLookYaw = 0;
+  fpPitch = -0.04;
+  cameraYaw = player.heading;
+  // Pointer lock is the COD-style mouse look, desktop only. Never request
+  // it on touch devices: a touch browser that grants it zeroes pointer
+  // coordinates, which breaks tap hit-testing on the mobile buttons.
+  // It needs a user gesture, so request it here and again on the first
+  // canvas click; if the browser refuses it, drag-look is the fallback
+  // and the game still plays.
+  // requestPointerLock returns a promise in modern browsers: an unhandled
+  // rejection (autostart with no gesture) surfaces as a page error, so
+  // swallow it explicitly.
+  try { renderer.domElement.requestPointerLock?.()?.catch?.(() => {}); } catch { /* fallback drag look */ }
   $('start-screen').classList.add('hidden');
   $('pause-screen').classList.add('hidden');
   $('hud').classList.remove('hidden');
   $('crosshair').classList.remove('hidden');
-  showToast('<strong>Hold W to sail.</strong> A/D steer, S brake. Follow the gold marker to Sun Oasis.', 5);
+  showToast('<strong>Click to lock the mouse.</strong> Hold mouse or Space to fire, move mouse to look. Hold W to sail, A/D steer, S brake.', 5);
   showLocation('Wanderer Camp');
   state.discovered.add('Wanderer Camp');
   updateHud();
@@ -2809,17 +2895,22 @@ window.addEventListener('keydown', (event) => {
 window.addEventListener('keyup', (event) => keys.delete(event.code));
 window.addEventListener('blur', () => { keys.clear(); heldFire = null; });
 window.addEventListener('mousemove', (event) => {
-  mouse.x = event.clientX;
-  mouse.y = event.clientY;
-  const crosshair = $('crosshair');
-  crosshair.style.left = `${mouse.x}px`;
-  crosshair.style.top = `${mouse.y}px`;
+  // First-person mouse look. Pointer lock gives raw movement deltas; without
+  // it, dragging while firing looks around. The crosshair stays centred.
+  if (document.pointerLockElement === renderer.domElement) {
+    fpLookYaw = clamp(fpLookYaw - (event.movementX || 0) * 0.0023, -1.35, 1.35);
+    fpPitch = clamp(fpPitch - (event.movementY || 0) * 0.0023, -0.55, 0.5);
+  } else if (heldFire !== null) {
+    fpLookYaw = clamp(fpLookYaw - (event.movementX || 0) * 0.003, -1.35, 1.35);
+    fpPitch = clamp(fpPitch - (event.movementY || 0) * 0.003, -0.55, 0.5);
+  }
 });
 window.addEventListener('mousedown', (event) => {
   if (state.mode !== 'playing') return;
   if (event.target.closest('button')) return;
-  mouse.x = event.clientX;
-  mouse.y = event.clientY;
+  if (document.pointerLockElement !== renderer.domElement) {
+    try { renderer.domElement.requestPointerLock?.()?.catch?.(() => {}); } catch { /* fallback drag look */ }
+  }
   if (event.button === 0) { heldFire = 'stone'; fireCatapult(false); }
   if (event.button === 2) { heldFire = 'pot'; fireCatapult(true); }
 });
@@ -2843,7 +2934,7 @@ document.querySelectorAll('.choice').forEach((button) => {
 function resizeRenderer() {
   const view = viewportSize();
   camera.aspect = view.width / view.height;
-  camera.fov = camera.aspect < 1.05 ? 68 : camera.aspect < 1.35 ? 63 : camera.aspect > 2.05 ? 54 : 58;
+  camera.fov = camera.aspect < 1.05 ? 78 : camera.aspect < 1.35 ? 74 : camera.aspect > 2.05 ? 66 : 72;
   camera.updateProjectionMatrix();
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
   renderer.setSize(view.width, view.height, false);
@@ -2887,6 +2978,8 @@ function animate() {
   }
 
   if (state.mode === 'start') {
+    // Start screen is the only third-person orbit view, so the head is shown.
+    for (const m of player.headMeshes || []) m.visible = true;
     const a = state.time * 0.12;
     camera.position.set(player.pos.x + Math.sin(a) * 17, player.pos.y + 7.2, player.pos.z + Math.cos(a) * 17);
     camera.lookAt(player.pos.x, player.pos.y + 2.2, player.pos.z - 8);
@@ -2983,9 +3076,8 @@ function init() {
       player.pos.set(-3, groundY(-3, 50) + 0.12, 50);
       player.heading = Math.PI + 0.22;
       cameraYaw = player.heading;
-      player.speed = 15;
-      camera.position.set(player.pos.x + 4.8, player.pos.y + 5.6, player.pos.z + 11.5);
-      camera.lookAt(player.pos.x - 3, player.pos.y + 2.1, player.pos.z - 14);
+      fpLookYaw = 0;
+      fpPitch = -0.04;
     }
   }
   const simulate = (seconds = 1) => {
@@ -3009,6 +3101,8 @@ function init() {
     shooting: { stoneSpeed: SHOT_SPEED, firePotSpeed: FIRE_POT_SPEED, stoneReload: STONE_RELOAD, firePotReload: FIRE_POT_RELOAD, gravity: 0 },
     oases: OASES.map((oasis) => ({ id: oasis.id, name: oasis.place.name, trap: oasis.trap, x: oasis.place.x, z: oasis.place.z })),
     getCameraYaw: () => cameraYaw,
+    getCameraPitch: () => clamp(fpPitch, -0.55, 0.5),
+    getView: () => ({ mode: 'first-person', yaw: cameraYaw, pitch: clamp(fpPitch, -0.55, 0.5), eyeHeight: 2.32 }),
     cactusSummary: () => ({ total: cacti.length, shooters: cacti.filter((c) => c.shooter).length, range: 22 }),
   };
   animate();
