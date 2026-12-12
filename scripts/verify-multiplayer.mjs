@@ -62,6 +62,9 @@ const guest = await makePage('guest');
 
 await host.goto(baseUrl, { waitUntil: 'networkidle', timeout: 45000 });
 await host.waitForTimeout(1500);
+// Lobby lives in the Multiplayer zone, not on the minimal home screen.
+await host.click('#open-multi');
+await host.waitForTimeout(400);
 await fillInput(host, '#mp-name', 'HostOne');
 
 // Online lobby logic above the transport: presence list, duplicate
@@ -77,7 +80,7 @@ const lobbyCheck = await host.evaluate(async () => {
   lobby._setTransportForTest({ send: (bytes) => window.__published.push(new TextDecoder().decode(bytes)) });
   out.heartbeatPublished = window.__published.some((m) => m.includes('presence/') && m.includes('HostOne'));
   lobby._inject('dune-wanderer/lobby/presence/aaa111', { id: 'aaa111', name: 'Zainab', track: 'oasis-loop', status: 'online' });
-  lobby._inject('dune-wanderer/lobby/presence/bbb222', { id: 'bbb222', name: 'Zainab', track: 'cave-crown', status: 'online' });
+  lobby._inject('dune-wanderer/lobby/presence/bbb222', { id: 'bbb222', name: 'Zainab', track: 'cave-and-crown', status: 'online' });
   lobby._inject('dune-wanderer/lobby/presence/ccc333', { id: 'ccc333', name: 'Ghost', track: 'oasis-loop', status: 'online' });
   out.onlineCount = lobby.online.length;
   out.listText = document.getElementById('online-list').textContent;
@@ -94,7 +97,7 @@ const lobbyCheck = await host.evaluate(async () => {
   out.acceptStatus = document.getElementById('mp-status').textContent;
   out.pendingAfterAccept = lobby.pendingRequest;
   // Incoming request banner + decline.
-  lobby._inject(`dune-wanderer/lobby/req/${lobby.myId}`, { type: 'request', reqId: 'req999', fromId: 'aaa111', fromName: 'Zainab', code: 'WXYZ', track: 'cave-crown' });
+  lobby._inject(`dune-wanderer/lobby/req/${lobby.myId}`, { type: 'request', reqId: 'req999', fromId: 'aaa111', fromName: 'Zainab', code: 'WXYZ', track: 'cave-and-crown' });
   out.bannerVisible = !document.getElementById('match-request').classList.contains('hidden');
   out.bannerText = document.getElementById('match-request-text').textContent;
   document.getElementById('match-decline').click();
@@ -133,6 +136,8 @@ try {
   const solo = await makePage('solo-fallback');
   await solo.goto(baseUrl, { waitUntil: 'networkidle', timeout: 45000 });
   await solo.waitForTimeout(1200);
+  await solo.evaluate(() => document.querySelector('#open-multi')?.click());
+  await solo.waitForTimeout(400);
   await fillInput(solo, '#mp-name', 'Solo');
   await fillInput(solo, '#mp-code', 'ZZZZ');
   await solo.click('#mp-join');
@@ -141,7 +146,10 @@ try {
     connected: window.__DUNE_WANDERER__?.multiplayer?.connected,
     status: document.getElementById('mp-status').textContent,
   }));
-  await solo.click('#start-button');
+  await solo.evaluate(() => document.querySelector('#multi-screen [data-back-home]')?.click());
+  await solo.evaluate(() => document.querySelector('#open-single')?.click());
+  await solo.waitForTimeout(400);
+  await solo.evaluate(() => document.querySelector('[data-level="tutorial-camp-run"]')?.click());
   await solo.evaluate(() => window.__DUNE_WANDERER__.simulate(4));
   fallback.soloRacing = await solo.evaluate(() => window.__DUNE_WANDERER__?.race.phase === 'racing');
   await solo.close();
@@ -162,6 +170,8 @@ results.hostLobbyAfterCreate = await host.evaluate(() => window.__DUNE_WANDERER_
 
 await guest.goto(baseUrl, { waitUntil: 'networkidle', timeout: 45000 });
 await guest.waitForTimeout(1500);
+await guest.click('#open-multi');
+await guest.waitForTimeout(400);
 await fillInput(guest, '#mp-name', 'GuestTwo');
 await fillInput(guest, '#mp-code', roomCode);
 await guest.click('#mp-join');
@@ -196,7 +206,9 @@ results.slots = {
   guestSeesRemote: await guest.evaluate(() => window.__DUNE_WANDERER__?.racers.filter((r) => r.kind === 'remote').map((r) => ({ name: r.name, slot: r.slot }))),
 };
 
-// Host starts: both count down to the same start time and race.
+// Host picks the level for the match, then starts: both count down to
+// the same start time, on the same level, and race.
+await host.selectOption('#mp-track-select', 'cave-mouth-run');
 await host.click('#mp-start');
 // Headless SwiftShader renders ~1 fps and dt is clamped to 0.05, so the
 // shared countdown would take ~50 s of wall clock. Fast-forward game time.
@@ -205,6 +217,8 @@ await guest.evaluate(() => window.__DUNE_WANDERER__.simulate(4));
 results.bothRacing = {
   host: await host.evaluate(() => window.__DUNE_WANDERER__?.race.phase),
   guest: await guest.evaluate(() => window.__DUNE_WANDERER__?.race.phase),
+  hostTrack: await host.evaluate(() => window.__DUNE_WANDERER__?.getTrack().id),
+  guestTrack: await guest.evaluate(() => window.__DUNE_WANDERER__?.getTrack().id),
 };
 
 // Both sail forward; each client should see the other's racer move.
@@ -286,6 +300,8 @@ results.dropout = await host.evaluate(() => ({
 const solo = await makePage('solo');
 await solo.goto(baseUrl, { waitUntil: 'networkidle', timeout: 45000 });
 await solo.waitForTimeout(1200);
+await solo.evaluate(() => document.querySelector('#open-multi')?.click());
+await solo.waitForTimeout(400);
 await fillInput(solo, '#mp-name', 'Solo');
 await fillInput(solo, '#mp-code', 'ZZZZ');
 await solo.click('#mp-join');
@@ -294,7 +310,10 @@ results.badCode = await solo.evaluate(() => ({
   connected: window.__DUNE_WANDERER__?.multiplayer?.connected,
   status: document.getElementById('mp-status').textContent,
 }));
-await solo.click('#start-button');
+await solo.evaluate(() => document.querySelector('#multi-screen [data-back-home]')?.click());
+await solo.evaluate(() => document.querySelector('#open-single')?.click());
+await solo.waitForTimeout(400);
+await solo.evaluate(() => document.querySelector('[data-level="tutorial-camp-run"]')?.click());
 await solo.evaluate(() => window.__DUNE_WANDERER__.simulate(4));
 results.badCode.soloRacing = await solo.evaluate(() => window.__DUNE_WANDERER__?.race.phase === 'racing');
 await solo.close();
@@ -309,6 +328,7 @@ if (results.lobbies.host.length !== 2 || results.lobbies.guest.length !== 2) fai
 if (results.slots.hostSeesRemote.length !== 1 || results.slots.hostSeesRemote[0].name !== 'GuestTwo') failures.push(`host did not see guest as a remote racer: ${JSON.stringify(results.slots)}`);
 if (results.slots.guestSeesRemote.length !== 1 || results.slots.guestSeesRemote[0].name !== 'HostOne') failures.push(`guest did not see host as a remote racer: ${JSON.stringify(results.slots)}`);
 if (results.bothRacing.host !== 'racing' || results.bothRacing.guest !== 'racing') failures.push(`both clients did not start racing: ${JSON.stringify(results.bothRacing)}`);
+if (results.bothRacing.hostTrack !== 'cave-mouth-run' || results.bothRacing.guestTrack !== 'cave-mouth-run') failures.push(`host level choice did not reach guest: ${JSON.stringify(results.bothRacing)}`);
 if (!(results.sailSpeeds.host > 5) || !(results.sailSpeeds.guest > 5)) failures.push(`both clients did not build sail speed: ${JSON.stringify(results.sailSpeeds)}`);
 const [hostSync, guestSync] = results.sync;
 if (!hostSync.remote || hostSync.remote.target[0] === null) failures.push(`host received no guest state: ${JSON.stringify(hostSync)}`);

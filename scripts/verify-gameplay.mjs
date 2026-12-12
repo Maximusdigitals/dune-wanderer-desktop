@@ -32,7 +32,33 @@ await page.waitForFunction(() => window.__DUNE_WANDERER__?.race.phase === 'racin
 await page.waitForTimeout(800);
 
 
-// Track select: 3 dune tracks, each with its own gates and obstacle course.
+// Tutorial first: fresh progress unlocks only the tutorial, finishing
+// it (any rank) passes the level and unlocks Level 1, saved on device.
+const tutorialResults = await page.evaluate(() => {
+  const g = window.__DUNE_WANDERER__;
+  const before = { unlocked: g.getUnlockedLevel(), track: g.getTrack().id, saved: localStorage.getItem('dune-wanderer-unlocked-level') };
+  let guard = 0;
+  while (g.race.phase === 'racing' && guard++ < 30) {
+    const gate = g.gates[g.race.gateIndex];
+    g.player.pos.set(gate.x, 8, gate.z);
+    g.player.speed = 0;
+    g.simulate(0.15);
+  }
+  return {
+    before,
+    phase: g.race.phase,
+    unlocked: g.getUnlockedLevel(),
+    saved: localStorage.getItem('dune-wanderer-unlocked-level'),
+    unlockText: document.getElementById('finish-unlock').textContent,
+    nextVisible: !document.getElementById('finish-next-button').classList.contains('hidden'),
+    nextText: document.getElementById('finish-next-button').textContent,
+    level1Unlocked: g.isLevelUnlocked(1),
+    level2Unlocked: g.isLevelUnlocked(2),
+  };
+});
+
+// Levels: tutorial plus 10 levels, each a distinct dune circuit with
+// its own terrain, gates, laps, AI speed and obstacle course.
 const trackResults = await page.evaluate(() => {
   const g = window.__DUNE_WANDERER__;
   const out = { tracks: [] };
@@ -40,10 +66,13 @@ const trackResults = await page.evaluate(() => {
     g.selectTrack(track.id);
     const obstacles = g.getObstacles();
     out.tracks.push({
-      id: track.id, name: track.name, gates: g.gates.length, laps: track.laps,
+      id: track.id, level: track.level, name: track.name, terrain: track.terrain,
+      gates: g.gates.length, laps: track.laps, aiScale: track.aiScale,
+      gateRadius: track.gateRadius, style: track.obstacleStyle,
+      circuit: track.gates.map((gate) => `${gate.x},${gate.z}`).join('|'),
       obstacles: obstacles.length,
       types: [...new Set(obstacles.map((o) => o.type))].sort(),
-      selected: document.querySelector(`[data-track="${track.id}"]`)?.classList.contains('selected'),
+      selected: document.querySelector(`[data-level="${track.id}"]`)?.classList.contains('selected'),
       note: document.getElementById('track-note').textContent.includes(track.name),
     });
   }
@@ -248,6 +277,7 @@ results.cactusInRangeProjectiles = await page.evaluate(() => window.__DUNE_WANDE
 
 results.countdown = countdown;
 results.tracks = trackResults;
+results.tutorial = tutorialResults;
 results.errors = errors;
 await browser.close();
 console.log(JSON.stringify(results, null, 2));
@@ -273,10 +303,20 @@ if (!(ratio > 0.12 && ratio < 0.45)) failures.push(`cactus shooter ratio not a h
 if (results.cactusOutOfRangeProjectiles !== 0) failures.push('cactus shot out of range');
 if (!(results.cactusCooldownAfterShot > 2)) failures.push('cactus in range did not enter cooldown');
 if (!(results.cactusInRangeProjectiles > 0)) failures.push('cactus in range did not fire spike');
-if (results.tracks.tracks.length !== 3) failures.push(`track count wrong: ${JSON.stringify(results.tracks.tracks)}`);
+const tut = results.tutorial;
+if (tut.before.unlocked !== 0 || tut.before.track !== 'tutorial-camp-run') failures.push(`tutorial is not first: ${JSON.stringify(tut.before)}`);
+if (tut.phase !== 'finished' || tut.unlocked !== 1 || tut.saved !== '1') failures.push(`finishing tutorial did not unlock Level 1 and save: ${JSON.stringify(tut)}`);
+if (!tut.unlockText.includes('unlocked') || !tut.nextVisible || !tut.level1Unlocked || tut.level2Unlocked) failures.push(`unlock UI wrong: ${JSON.stringify(tut)}`);
+if (results.tracks.tracks.length !== 11) failures.push(`level count wrong (want tutorial + 10): ${results.tracks.tracks.length}`);
+if (new Set(results.tracks.tracks.map((t) => t.circuit)).size !== 11) failures.push('level circuits are not all distinct');
+if (new Set(results.tracks.tracks.map((t) => t.terrain)).size < 10) failures.push('level terrains are not distinct');
+for (let i = 1; i < results.tracks.tracks.length; i++) {
+  if (!(results.tracks.tracks[i].aiScale > results.tracks.tracks[i - 1].aiScale)) failures.push(`AI difficulty does not increase at level ${i}`);
+}
 for (const t of results.tracks.tracks) {
-  if (!(t.gates >= 6 && t.laps === 3 && t.obstacles >= 12 && t.selected && t.note)) failures.push(`track incomplete: ${JSON.stringify(t)}`);
-  for (const type of ['rock', 'cactus', 'ramp', 'boost']) if (!t.types.includes(type)) failures.push(`track ${t.id} missing obstacle ${type}`);
+  if (!(t.gates >= 4 && t.laps >= 1 && t.laps <= 3 && t.obstacles >= 4 && t.selected && t.note)) failures.push(`level incomplete: ${JSON.stringify(t)}`);
+  if (!t.types.includes('boost')) failures.push(`level ${t.id} missing boost pads`);
+  if (['posts','mixed'].includes(t.style) && !t.types.includes('post')) failures.push(`level ${t.id} missing narrow posts`);
 }
 if (!results.tracks.ramp.airborne) failures.push(`ramp did not launch: ${JSON.stringify(results.tracks.ramp)}`);
 if (!(results.tracks.boostPad.speed > 10)) failures.push(`boost pad did not boost: ${JSON.stringify(results.tracks.boostPad)}`);

@@ -870,8 +870,8 @@ function createPlayer() {
   turban.rotation.x = Math.PI / 2;
   const topKnot = sphere(0.25, scarfMat, 0, 2.02, -0.03, wanderer, 14, 10);
   topKnot.scale.y = 0.72;
-  // First-person camera sits inside the head, so the head meshes are hidden
-  // while playing and shown again on the start-screen orbit view.
+  // Third-person chase camera rides behind the sail, so the head meshes
+  // stay visible in play and on the start screen.
   player.headMeshes = [headMesh, turban, topKnot];
   player.scarf = mesh(new THREE.PlaneGeometry(0.34, 1.35, 1, 6), scarfMat, 0, 1.48, -0.42, wanderer);
   player.scarf.rotation.x = 0.55;
@@ -1053,13 +1053,42 @@ function createTornadoes() {
 
 const keys = new Set();
 let cameraYaw = Math.PI;
-let cameraPitch = 0.34;
-// First-person view: fpLookYaw/fpPitch are the desktop mouse-look offsets
-// from the board heading. Mobile swipe-to-look writes into the touch
-// adapter's look offsets instead (see updatePlayer).
-let fpLookYaw = 0;
-let fpPitch = -0.04;
-let fpBobPhase = 0;
+// Third-person chase camera: smoothed heading and position behind and
+// above the character and sail, zoomed out so the full board, the sail
+// and the track ahead stay in view. The camera follows the boat on
+// its own; there is no separate look control.
+let chaseHeading = Math.PI;
+const chasePos = new THREE.Vector3(0, 12, 78);
+let chaseSnapped = false;
+// Steering sensitivity for A/D steering. 0.75 is the gentle default;
+// the start and pause sliders set 0.40 to 1.80 and the choice persists.
+const SENSITIVITY_KEY = 'dune-wanderer-steering-sensitivity';
+let steerSensitivity = 0.75;
+try {
+  const saved = parseFloat(localStorage.getItem(SENSITIVITY_KEY));
+  if (Number.isFinite(saved)) steerSensitivity = clamp(saved, 0.4, 1.8);
+} catch { /* storage unavailable: keep the gentle default */ }
+function setSteerSensitivity(value, persist = true) {
+  steerSensitivity = clamp(Number(value) || 0.75, 0.4, 1.8);
+  const pct = Math.round(steerSensitivity * 100);
+  for (const [sliderId, valueId] of [['sensitivity-slider', 'sensitivity-value'], ['pause-sensitivity-slider', 'pause-sensitivity-value']]) {
+    const slider = $(sliderId);
+    const label = $(valueId);
+    if (slider) slider.value = String(pct);
+    if (label) label.textContent = `${pct}%`;
+  }
+  if (persist) {
+    try { localStorage.setItem(SENSITIVITY_KEY, String(steerSensitivity)); } catch { /* ignore */ }
+  }
+  return steerSensitivity;
+}
+function wireSensitivity() {
+  for (const sliderId of ['sensitivity-slider', 'pause-sensitivity-slider']) {
+    const slider = $(sliderId);
+    if (slider) slider.addEventListener('input', () => setSteerSensitivity(parseFloat(slider.value) / 100));
+  }
+  setSteerSensitivity(steerSensitivity, false);
+}
 
 function showToast(html, seconds = 4.2) {
   const toast = $('toast');
@@ -1258,7 +1287,7 @@ function updatePlayer(dt) {
   player.slowT = Math.max(0, player.slowT - dt);
   player.crashCd = Math.max(0, player.crashCd - dt);
 
-  let steerInput = (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0) + (keys.has('KeyD') || keys.has('ArrowRight') ? -1 : 0);
+  let steerInput = ((keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0) + (keys.has('KeyD') || keys.has('ArrowRight') ? -1 : 0)) * steerSensitivity;
   let throttleInput = keys.has('KeyW') || keys.has('ArrowUp');
   let brakeInput = keys.has('KeyS') || keys.has('ArrowDown');
   // Countdown locks the boat: no throttle, no steering, brake held.
@@ -1399,53 +1428,39 @@ function updatePlayer(dt) {
   player.legL.rotation.x = -0.28 + player.steer * 0.16;
   player.legR.rotation.x = 0.34 - player.steer * 0.16;
 
-  // FIRST-PERSON CAMERA. The sail is hidden while playing: in first
-  // person it filled the screen and blocked the view. The thin mast, boom,
-  // ropes and board edges stay in the frame for steering feedback.
-  // The head meshes are hidden because the camera is at head height.
-  // Roll leans with steering, bob is subtle.
-  player.sail.visible = false;
-  for (const m of player.headMeshes || []) m.visible = false;
-  const lookOffset = fpLookYaw;
-  const lookPitch = clamp(fpPitch, -0.85, 1.25);
-  cameraYaw = Math.atan2(Math.sin(player.heading + lookOffset), Math.cos(player.heading + lookOffset));
-  const eyeLocal = { x: 0.35, y: 2.32, z: -0.3 };
-  // The eye rides on the tilting board: apply the bank and terrain pitch
-  // to the eye offset before the heading rotation, so the rider leans
-  // with the board and the sail stays fixed relative to the eyes during
-  // a turn. Without this the bank swings the sail across the crosshair.
-  const tiltZ = player.tilt.rotation.z;
-  const tiltX = player.tilt.rotation.x;
-  // Tilt Euler XYZ applies Z first, then X.
-  const yAfterZ = eyeLocal.x * Math.sin(tiltZ) + eyeLocal.y * Math.cos(tiltZ);
-  const xAfterZ = eyeLocal.x * Math.cos(tiltZ) - eyeLocal.y * Math.sin(tiltZ);
-  const yAfterX = yAfterZ * Math.cos(tiltX) - eyeLocal.z * Math.sin(tiltX);
-  const zAfterX = yAfterZ * Math.sin(tiltX) + eyeLocal.z * Math.cos(tiltX);
-  const eye = new THREE.Vector3(
-    player.pos.x + xAfterZ * Math.cos(player.heading) + zAfterX * Math.sin(player.heading),
-    player.pos.y + yAfterX,
-    player.pos.z - xAfterZ * Math.sin(player.heading) + zAfterX * Math.cos(player.heading),
-  );
-  fpBobPhase += dt * Math.abs(player.speed) * 0.55;
-  const bobAmp = clamp(Math.abs(player.speed) / 24, 0, 1) * 0.035;
-  eye.y += Math.sin(fpBobPhase * 2) * bobAmp;
-  eye.x += Math.cos(fpBobPhase) * bobAmp * 0.4 * Math.cos(player.heading);
-  eye.z -= Math.cos(fpBobPhase) * bobAmp * 0.4 * Math.sin(player.heading);
-  camera.position.copy(eye);
+  // THIRD-PERSON CHASE CAMERA. Behind and above the character and the
+  // sail, zoomed out, looking ahead down the track. The sail and head
+  // stay visible; the camera is far enough back and high enough that
+  // the sail sits low in the frame and never blocks the gates ahead.
+  // The chase heading lags the boat heading a little, so turns read as
+  // the board tilting and swinging across the frame.
+  player.sail.visible = true;
+  for (const m of player.headMeshes || []) m.visible = true;
+  if (!chaseSnapped) {
+    chaseHeading = player.heading;
+    chaseSnapped = true;
+  }
+  chaseHeading = angleLerp(chaseHeading, player.heading, 1 - Math.pow(0.08, dt));
+  cameraYaw = chaseHeading;
+  const chaseForward = new THREE.Vector3(Math.sin(chaseHeading), 0, Math.cos(chaseHeading));
+  const portrait = camera.aspect < 1;
+  const chaseDist = portrait ? 16.5 : 14.5;
+  const chaseHeight = portrait ? 7.6 : 6.8;
+  const desiredCam = player.pos.clone().addScaledVector(chaseForward, -chaseDist);
+  desiredCam.y = player.pos.y + chaseHeight;
+  // Never sink into a dune crest behind the boat.
+  desiredCam.y = Math.max(desiredCam.y, groundY(desiredCam.x, desiredCam.z) + 2.4);
+  if (chasePos.distanceTo(desiredCam) > 34) chasePos.copy(desiredCam);
+  else chasePos.lerp(desiredCam, 1 - Math.pow(0.0015, dt));
+  camera.position.copy(chasePos);
   if (state.shake > 0) {
-    camera.position.x += rand(-state.shake, state.shake) * 0.08;
-    camera.position.y += rand(-state.shake, state.shake) * 0.06;
+    camera.position.x += rand(-state.shake, state.shake) * 0.12;
+    camera.position.y += rand(-state.shake, state.shake) * 0.09;
     state.shake = Math.max(0, state.shake - dt * 1.8);
   }
-  const viewDir = new THREE.Vector3(
-    Math.sin(cameraYaw) * Math.cos(lookPitch),
-    Math.sin(lookPitch),
-    Math.cos(cameraYaw) * Math.cos(lookPitch),
-  );
-  camera.lookAt(eye.clone().addScaledVector(viewDir, 10));
-  // Roll with the board's bank: your head is on the board, so the mast
-  // stays fixed in the frame and the horizon rolls instead.
-  camera.rotateZ(player.tilt.rotation.z);
+  const lookTarget = player.pos.clone().addScaledVector(chaseForward, 9);
+  lookTarget.y = player.pos.y + 1.7;
+  camera.lookAt(lookTarget);
 
   $('speed-value').textContent = Math.round(Math.abs(player.speed) * 3.6);
   const windNames = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
@@ -1687,8 +1702,8 @@ function updateCacti(dt) {
     }, 320);
   }
 }
-// Boost: the old gust dash, now the race boost. FIRE is a boost button,
-// Shift is the desktop boost. 2.15 s recharge, short burst of speed.
+// Boost: the old gust dash, now the race boost. Shift on desktop.
+// 2.15 s recharge, short burst of speed.
 function gustDash() {
   if (state.mode !== 'playing' || race.phase !== 'racing' || player.dashCd > 0) return;
   player.dashCd = 2.15;
@@ -1707,27 +1722,17 @@ function startGame(options = {}) {
   race.countdownT = options.startAt ? Math.max(0.6, (options.startAt - Date.now()) / 1000) : 3.2;
   state.mode = 'playing';
   state.startedAt = performance.now();
-  // First-person reset: eyes forward, slight downward pitch so the board
-  // nose and ropes read in the lower frame.
-  fpLookYaw = 0;
-  fpPitch = -0.04;
-  cameraYaw = player.heading;
-  // Pointer lock is the COD-style mouse look, desktop only. Never request
-  // it on touch devices: a touch browser that grants it zeroes pointer
-  // coordinates, which breaks tap hit-testing on the mobile buttons.
-  // It needs a user gesture, so request it here and again on the first
-  // canvas click; if the browser refuses it, drag-look is the fallback
-  // and the game still plays.
-  // requestPointerLock returns a promise in modern browsers: an unhandled
-  // rejection (autostart with no gesture) surfaces as a page error, so
-  // swallow it explicitly.
-  try { renderer.domElement.requestPointerLock?.()?.catch?.(() => {}); } catch { /* fallback drag look */ }
+  // Third-person reset: chase camera snapped behind the sail.
+  chaseHeading = player.heading;
+  chaseSnapped = false;
   $('start-screen').classList.add('hidden');
+  $('single-screen').classList.add('hidden');
+  $('multi-screen').classList.add('hidden');
   $('pause-screen').classList.add('hidden');
   $('finish-screen').classList.add('hidden');
   $('hud').classList.remove('hidden');
   $('countdown').classList.remove('hidden');
-  showToast('<strong>Click to lock the mouse.</strong> Hold W to sail, A/D steer, S brake, Shift boost. Follow the gold gates.', 5);
+  showToast('<strong>Hold W to sail.</strong> A/D steer, S brake, Shift boost. Follow the gold gates.', 5);
   showLocation('Wanderer Camp');
   state.discovered.add('Wanderer Camp');
   updateHud();
@@ -1745,15 +1750,81 @@ function resumeGame() {
 }
 function restartGame() {
   // In an online room a reload would kill the room: the host just starts
-  // the next race for everyone, guests wait for the host. Solo: reload
-  // with autostart, as before.
+  // the next race for everyone, guests wait for the host. Solo: restart
+  // the same level straight away, no reload, progress untouched.
   if (multiplayer?.connected) {
     if (multiplayer.isHost) multiplayer.startRace(currentTrack.id);
     else showToast('Waiting for the host to start the next race.', 3);
     return;
   }
-  sessionStorage.setItem('dune-wanderer-autostart', '1');
-  location.reload();
+  startGame();
+}
+// Minimal home navigation: home, Single Player zone, Multiplayer zone.
+// Levels and the lobby only exist inside their zones.
+let currentZone = 'home';
+function showZone(zone) {
+  currentZone = zone;
+  state.mode = 'start';
+  race.phase = 'lobby';
+  $('hud').classList.add('hidden');
+  $('pause-screen').classList.add('hidden');
+  $('finish-screen').classList.add('hidden');
+  $('countdown').classList.add('hidden');
+  $('start-screen').classList.toggle('hidden', zone !== 'home');
+  $('single-screen').classList.toggle('hidden', zone !== 'single');
+  $('multi-screen').classList.toggle('hidden', zone !== 'multi');
+  if (zone === 'single') renderLevels();
+  if (zone === 'home') renderHomeProgress();
+  resetRace();
+  chaseHeading = player.heading;
+  chaseSnapped = false;
+}
+function renderHomeProgress() {
+  const el = $('home-progress');
+  if (!el) return;
+  el.textContent = unlockedLevel === 0
+    ? 'New here? Single Player starts with the tutorial.'
+    : unlockedLevel >= LEVELS.length - 1
+      ? 'All levels unlocked. The Storm Grand Prix awaits.'
+      : `Progress saved: ${LEVELS[unlockedLevel].name} unlocked.`;
+  const single = $('open-single');
+  if (single) single.textContent = unlockedLevel === 0 ? 'Single Player · Start tutorial' : 'Single Player';
+}
+function renderLevels() {
+  const list = $('level-list');
+  if (!list) return;
+  list.innerHTML = LEVELS.map((lvl, i) => {
+    const unlocked = isLevelUnlocked(i);
+    const stateText = !unlocked
+      ? `Locked · pass ${LEVELS[i - 1].name} first`
+      : i === 0 && unlockedLevel === 0
+        ? 'Start here'
+        : i < unlockedLevel ? 'Passed · replay' : 'Unlocked';
+    const label = lvl.level === 0 ? lvl.name : `Level ${lvl.level}: ${lvl.name}`;
+    return `<button class="level-card${lvl.id === currentTrack.id ? ' selected' : ''}${unlocked ? '' : ' locked'}${i === 0 && unlockedLevel === 0 ? ' tutorial-next' : ''}" type="button" data-level="${lvl.id}" data-locked="${unlocked ? '0' : '1'}" aria-pressed="${lvl.id === currentTrack.id ? 'true' : 'false'}" ${unlocked ? '' : 'aria-disabled="true"'}>
+      <span class="level-state">${stateText}</span>
+      <strong>${label}</strong>
+      <span>${lvl.terrain} · ${lvl.difficulty} · ${lvl.gates.length} gates · ${lvl.laps} lap${lvl.laps > 1 ? 's' : ''}</span>
+      <span>${lvl.blurb}</span>
+    </button>`;
+  }).join('');
+  list.querySelectorAll('[data-level]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const index = LEVELS.findIndex((l) => l.id === btn.dataset.level);
+      if (!isLevelUnlocked(index)) {
+        showToast(`<strong>Locked.</strong> Pass ${LEVELS[index - 1].name} first: finish that race to unlock this level.`, 3.5);
+        return;
+      }
+      selectTrack(btn.dataset.level);
+      startGame();
+    });
+  });
+}
+function renderMpTrackSelect() {
+  const select = $('mp-track-select');
+  if (!select) return;
+  select.innerHTML = LEVELS.map((lvl) => `<option value="${lvl.id}">${lvl.level === 0 ? lvl.name : `Level ${lvl.level}: ${lvl.name}`} · ${lvl.terrain}</option>`).join('');
+  select.value = currentTrack.id;
 }
 window.addEventListener('keydown', (event) => {
   if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.code)) event.preventDefault();
@@ -1774,30 +1845,26 @@ window.addEventListener('keydown', (event) => {
 });
 window.addEventListener('keyup', (event) => keys.delete(event.code));
 window.addEventListener('blur', () => { keys.clear(); });
-window.addEventListener('mousemove', (event) => {
-  // First-person mouse look. Pointer lock gives raw movement deltas; without
-  // it, dragging while holding the mouse looks around.
-  if (document.pointerLockElement === renderer.domElement) {
-    fpLookYaw = clamp(fpLookYaw - (event.movementX || 0) * 0.0023, -1.35, 1.35);
-    fpPitch = clamp(fpPitch - (event.movementY || 0) * 0.0023, -0.85, 1.25);
-  }
-});
-window.addEventListener('mousedown', (event) => {
-  if (state.mode !== 'playing') return;
-  if (event.target.closest('button')) return;
-  if (document.pointerLockElement !== renderer.domElement) {
-    try { renderer.domElement.requestPointerLock?.()?.catch?.(() => {}); } catch { /* fallback drag look */ }
-  }
-});
 window.addEventListener('contextmenu', (event) => event.preventDefault());
-$('start-button').addEventListener('click', () => startGame());
+$('open-single').addEventListener('click', () => showZone('single'));
+$('open-multi').addEventListener('click', () => showZone('multi'));
+document.querySelectorAll('[data-back-home]').forEach((btn) => btn.addEventListener('click', () => showZone('home')));
+$('pause-home-button').addEventListener('click', () => showZone('home'));
+$('finish-home-button').addEventListener('click', () => showZone('home'));
+$('finish-levels-button').addEventListener('click', () => showZone(multiplayer?.connected ? 'multi' : 'single'));
+$('finish-next-button').addEventListener('click', () => {
+  const next = LEVELS[levelIndex(currentTrack) + 1];
+  if (!next || multiplayer?.connected) return;
+  selectTrack(next.id);
+  startGame();
+});
 $('resume-button').addEventListener('click', resumeGame);
 $('restart-button').addEventListener('click', restartGame);
 $('finish-restart-button').addEventListener('click', restartGame);
 function resizeRenderer() {
   const view = viewportSize();
   camera.aspect = view.width / view.height;
-  camera.fov = camera.aspect < 1.05 ? 78 : camera.aspect < 1.35 ? 74 : camera.aspect > 2.05 ? 66 : 72;
+  camera.fov = camera.aspect < 1.05 ? 70 : camera.aspect < 1.35 ? 66 : camera.aspect > 2.05 ? 58 : 62;
   camera.updateProjectionMatrix();
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
   renderer.setSize(view.width, view.height, false);
@@ -1837,13 +1904,15 @@ function animate() {
   }
 
   if (state.mode === 'start') {
-    // Start screen is the only third-person orbit view, so the head and
-    // sail are shown. The sail is hidden again once play starts.
+    // Start screen: slow orbit behind and around the sail, zoomed out
+    // so the whole character, sail and board read at once.
     player.sail.visible = true;
     for (const m of player.headMeshes || []) m.visible = true;
     const a = state.time * 0.12;
-    camera.position.set(player.pos.x + Math.sin(a) * 17, player.pos.y + 7.2, player.pos.z + Math.cos(a) * 17);
-    camera.lookAt(player.pos.x, player.pos.y + 2.2, player.pos.z - 8);
+    camera.position.set(player.pos.x + Math.sin(a) * 19, player.pos.y + 8, player.pos.z + Math.cos(a) * 19);
+    camera.lookAt(player.pos.x, player.pos.y + 2.2, player.pos.z - 6);
+    chaseHeading = player.heading;
+    chasePos.copy(camera.position);
     player.sail.rotation.y = Math.sin(state.time * 3.2) * 0.06;
     player.scarf.rotation.x = 0.55 + Math.sin(state.time * 5.4) * 0.16;
     updateTornadoes(dt);
@@ -1878,8 +1947,9 @@ function animate() {
     if (state.mode === 'finished') {
       // Gentle orbit around the board behind the finish screen.
       player.sail.visible = true;
+      for (const m of player.headMeshes || []) m.visible = true;
       const a = state.time * 0.1;
-      camera.position.lerp(player.pos.clone().add(new THREE.Vector3(Math.sin(a) * 14, 6.5, Math.cos(a) * 14)), 1 - Math.pow(0.01, dt));
+      camera.position.lerp(player.pos.clone().add(new THREE.Vector3(Math.sin(a) * 17, 7.5, Math.cos(a) * 17)), 1 - Math.pow(0.01, dt));
       camera.lookAt(player.pos.x, player.pos.y + 2, player.pos.z);
     }
   }
@@ -1903,15 +1973,34 @@ function pruneSmallShadows() {
 
 
 // ================================================================ RACE
-// Full sand-sail desert racing: 3 dune tracks with different layouts,
-// obstacle courses, laps, AI rivals, boost, tailwind zones, and
-// racing-only hazards. No quests, no XP, no health: hazards cost
-// speed, never a life.
-const TRACKS = [
+// Leveling sand-sail desert racing: tutorial plus 10 levels, obstacle
+// courses, laps, AI rivals, boost, tailwind zones, and racing-only
+// hazards. No health: hazards cost speed, never a life.
+// Leveling game: a tutorial first, then 10 levels of increasing
+// difficulty. Every level is a genuinely different dune circuit on the
+// shared desert: different landmark route, elevation, gate width, laps,
+// AI speed and obstacle course. Levels are data only, so 11 circuits
+// cost no extra terrain or prop geometry. Pass a level by finishing
+// the race (any rank); that unlocks the next level. Progress is saved
+// on the device. The home screen does not list levels: they live in
+// the Single Player zone, locked levels shown locked.
+const LEVELS = [
   {
-    id: 'oasis-loop', name: 'Oasis Loop', difficulty: 'Easy', laps: 3,
-    gateRadius: 12, aiScale: 0.92, obstacleDensity: 0.45,
-    blurb: 'Wide gates around Sun and Mirage Oasis. Learn the ropes, hit the ramps.',
+    id: 'tutorial-camp-run', level: 0, name: 'Tutorial: Camp Run', difficulty: 'Tutorial', terrain: 'Camp flats',
+    laps: 1, gateRadius: 14, aiScale: 0.72, obstacleDensity: 0.2, obstacleStyle: 'sparse',
+    blurb: 'Learn the ropes: follow the gold gates, hit a boost pad, finish the lap.',
+    gates: [
+      { name: 'Start / Finish', x: 0, z: 72 },
+      { name: 'Bone Field', x: -38, z: 38 },
+      { name: 'Broken Crown Ruins', x: 4, z: -8 },
+      { name: 'Old Watchtower', x: 48, z: 34 },
+    ],
+    gustZones: [{ x: -38, z: 38, r: 16, name: 'Bone Field tailwind' }],
+  },
+  {
+    id: 'oasis-loop', level: 1, name: 'Oasis Loop', difficulty: 'Easy', terrain: 'Oasis water run',
+    laps: 2, gateRadius: 12, aiScale: 0.86, obstacleDensity: 0.45, obstacleStyle: 'ramps',
+    blurb: 'Wide gates around Sun and Mirage Oasis, water on both sides of the run.',
     gates: [
       { name: 'Start / Finish', x: 0, z: 72 },
       { name: 'Bone Field', x: -38, z: 38 },
@@ -1926,9 +2015,122 @@ const TRACKS = [
     ],
   },
   {
-    id: 'cave-crown', name: 'Cave and Crown', difficulty: 'Technical', laps: 3,
-    gateRadius: 9, aiScale: 1.0, obstacleDensity: 0.8,
-    blurb: 'Tight cave gates, rock slaloms and narrow runs past the ruins.',
+    id: 'bone-field-slalom', level: 2, name: 'Bone Field Slalom', difficulty: 'Easy+', terrain: 'Bone field slalom',
+    laps: 2, gateRadius: 11, aiScale: 0.9, obstacleDensity: 0.65, obstacleStyle: 'slalom',
+    blurb: 'Weave the giant ribs and rock slaloms around the Bone Field.',
+    gates: [
+      { name: 'Start / Finish', x: -38, z: 38 },
+      { name: 'Wanderer Camp', x: 20, z: 72 },
+      { name: 'Old Watchtower', x: 48, z: 34 },
+      { name: 'Broken Crown Ruins', x: 4, z: -8 },
+      { name: 'Sun Oasis', x: -58, z: -18 },
+    ],
+    gustZones: [{ x: 20, z: 72, r: 15, name: 'Camp tailwind' }],
+  },
+  {
+    id: 'ruins-tight-turns', level: 3, name: 'Ruins Tight Turns', difficulty: 'Medium', terrain: 'Ruins tight turns',
+    laps: 2, gateRadius: 9.5, aiScale: 0.94, obstacleDensity: 0.8, obstacleStyle: 'posts',
+    blurb: 'Thread narrow posts between broken columns. Brake early, turn hard.',
+    gates: [
+      { name: 'Start / Finish', x: 4, z: -8 },
+      { name: 'Mirage Oasis', x: 58, z: -42 },
+      { name: 'Old Watchtower', x: 48, z: 34 },
+      { name: 'Wanderer Camp', x: 20, z: 72 },
+      { name: 'Bone Field', x: -38, z: 38 },
+      { name: 'Sun Oasis', x: -58, z: -18 },
+    ],
+    gustZones: [{ x: 58, z: -42, r: 15, name: 'Mirage Oasis tailwind' }],
+  },
+  {
+    id: 'cave-mouth-run', level: 4, name: 'Cave Mouth Run', difficulty: 'Medium+', terrain: 'Cave run',
+    laps: 2, gateRadius: 10, aiScale: 0.98, obstacleDensity: 0.8, obstacleStyle: 'posts',
+    blurb: 'Race gate to gate through the mouths of Salt, Hollow and Whisper caves.',
+    gates: [
+      { name: 'Start / Finish', x: 58, z: -42 },
+      { name: 'Salt Cave', x: 138, z: -108 },
+      { name: 'Hollow Cave', x: 16, z: -164 },
+      { name: 'Whisper Cave', x: -118, z: -102 },
+      { name: 'Palm Oasis', x: -132, z: -38 },
+      { name: 'Sun Oasis', x: -58, z: -18 },
+      { name: 'Broken Crown Ruins', x: 4, z: -8 },
+    ],
+    gustZones: [
+      { x: 16, z: -164, r: 15, name: 'Hollow Cave tailwind' },
+      { x: -132, z: -38, r: 15, name: 'Palm Oasis tailwind' },
+    ],
+  },
+  {
+    id: 'glass-dunes-sprint', level: 5, name: 'Glass Dunes Sprint', difficulty: 'Fast', terrain: 'Glass dunes straights',
+    laps: 2, gateRadius: 10.5, aiScale: 1.0, obstacleDensity: 0.55, obstacleStyle: 'boost',
+    blurb: 'Long fast straights over the glass dunes. Boost pads and ramps everywhere.',
+    gates: [
+      { name: 'Start / Finish', x: -142, z: 66 },
+      { name: 'Traveler Camp', x: -104, z: 122 },
+      { name: 'South Flats', x: 10, z: 150 },
+      { name: 'Wanderer Camp', x: 20, z: 72 },
+      { name: 'Bone Field', x: -38, z: 38 },
+      { name: 'Palm Oasis', x: -132, z: -38 },
+    ],
+    gustZones: [
+      { x: -142, z: 66, r: 17, name: 'Glass Dunes tailwind' },
+      { x: 10, z: 150, r: 16, name: 'South Flats tailwind' },
+    ],
+  },
+  {
+    id: 'watchtower-spiral', level: 6, name: 'Watchtower Spiral', difficulty: 'Technical', terrain: 'Loop around the tower',
+    laps: 3, gateRadius: 9, aiScale: 1.02, obstacleDensity: 0.85, obstacleStyle: 'slalom',
+    blurb: 'Loop right around the Old Watchtower, tightening in then swinging wide.',
+    gates: [
+      { name: 'Start / Finish', x: 48, z: 96 },
+      { name: 'Tower East', x: 104, z: 62 },
+      { name: 'Tower South-East', x: 92, z: -12 },
+      { name: 'Tower South', x: 34, z: -28 },
+      { name: 'Tower West', x: -8, z: 30 },
+      { name: 'Wanderer Camp', x: 20, z: 72 },
+    ],
+    gustZones: [{ x: 48, z: 34, r: 18, name: 'Watchtower tailwind' }],
+  },
+  {
+    id: 'tornado-plain', level: 7, name: 'Tornado Plain', difficulty: 'Wild', terrain: 'Tornado plain',
+    laps: 3, gateRadius: 9, aiScale: 1.04, obstacleDensity: 0.95, obstacleStyle: 'mixed',
+    blurb: 'Cross the open plain where tornadoes roam. They can throw you clear or ruin your line.',
+    gates: [
+      { name: 'Start / Finish', x: 20, z: 72 },
+      { name: 'West Tornado Ground', x: -18, z: -42 },
+      { name: 'Mirage Oasis', x: 58, z: -42 },
+      { name: 'East Tornado Ground', x: 72, z: -70 },
+      { name: 'Salt Cave', x: 138, z: -108 },
+      { name: 'Ember Outpost', x: 132, z: 96 },
+      { name: 'Old Watchtower', x: 48, z: 34 },
+    ],
+    gustZones: [
+      { x: -18, z: -42, r: 16, name: 'Plain tailwind' },
+      { x: 132, z: 96, r: 15, name: 'Ember tailwind' },
+    ],
+  },
+  {
+    id: 'ridge-climb', level: 8, name: 'Ridge Climb', difficulty: 'Hard', terrain: 'Ridge climb and descent',
+    laps: 3, gateRadius: 8.5, aiScale: 1.06, obstacleDensity: 0.9, obstacleStyle: 'ramps',
+    blurb: 'Climb toward the rim dunes, crest the ridge, then dive back down to camp.',
+    gates: [
+      { name: 'Start / Finish', x: 10, z: 150 },
+      { name: 'Ember Outpost', x: 132, z: 96 },
+      { name: 'East Ridge', x: 168, z: 18 },
+      { name: 'Salt Cave', x: 138, z: -108 },
+      { name: 'Hollow Cave', x: 16, z: -164 },
+      { name: 'Whisper Cave', x: -118, z: -102 },
+      { name: 'Glass Dunes', x: -142, z: 66 },
+      { name: 'Traveler Camp', x: -104, z: 122 },
+    ],
+    gustZones: [
+      { x: 168, z: 18, r: 16, name: 'Ridge tailwind' },
+      { x: -142, z: 66, r: 16, name: 'Glass Dunes tailwind' },
+    ],
+  },
+  {
+    id: 'cave-and-crown', level: 9, name: 'Cave and Crown', difficulty: 'Hard+', terrain: 'Caves and ruins crown',
+    laps: 3, gateRadius: 8, aiScale: 1.09, obstacleDensity: 1.05, obstacleStyle: 'posts',
+    blurb: 'Every cave, the ruins crown, narrow posts and tight gates. No easy line.',
     gates: [
       { name: 'Start / Finish', x: 0, z: 72 },
       { name: 'Old Watchtower', x: 48, z: 34 },
@@ -1947,9 +2149,9 @@ const TRACKS = [
     ],
   },
   {
-    id: 'storm-grand-prix', name: 'Storm Grand Prix', difficulty: 'Hard', laps: 3,
-    gateRadius: 7.5, aiScale: 1.06, obstacleDensity: 1.15,
-    blurb: 'The full desert: 14 tight gates, tornado crossings, dense obstacle courses.',
+    id: 'storm-grand-prix', level: 10, name: 'Storm Grand Prix', difficulty: 'Final', terrain: 'Full desert storm final',
+    laps: 3, gateRadius: 7.5, aiScale: 1.13, obstacleDensity: 1.25, obstacleStyle: 'mixed',
+    blurb: 'The grand final: the whole desert, 14 tight gates, dense obstacle courses.',
     gates: [
       { name: 'Start / Finish', x: 0, z: 72 },
       { name: 'Bone Field', x: -38, z: 38 },
@@ -1973,6 +2175,23 @@ const TRACKS = [
     ],
   },
 ];
+// Older wiring (lobby, multiplayer) calls these tracks; they are levels.
+const TRACKS = LEVELS;
+const PROGRESS_KEY = 'dune-wanderer-unlocked-level';
+let unlockedLevel = 0; // index into LEVELS; 0 = tutorial only
+try {
+  const saved = parseInt(localStorage.getItem(PROGRESS_KEY), 10);
+  if (Number.isFinite(saved)) unlockedLevel = clamp(saved, 0, LEVELS.length - 1);
+} catch { /* storage unavailable: tutorial first */ }
+function saveProgress() {
+  try { localStorage.setItem(PROGRESS_KEY, String(unlockedLevel)); } catch { /* ignore */ }
+}
+function levelIndex(track) {
+  return LEVELS.findIndex((l) => l.id === track.id);
+}
+function isLevelUnlocked(index) {
+  return index <= unlockedLevel;
+}
 let currentTrack = TRACKS[0];
 let TRACK_GATES = currentTrack.gates;
 let RACE_LAPS = currentTrack.laps;
@@ -2055,6 +2274,7 @@ function disposeGroup(group) {
 function buildTrackObstacles() {
   trackObstacles = [];
   const density = currentTrack.obstacleDensity;
+  const style = currentTrack.obstacleStyle || 'mixed';
   TRACK_GATES.forEach((gate, i) => {
     const next = TRACK_GATES[(i + 1) % TRACK_GATES.length];
     const dx = next.x - gate.x, dz = next.z - gate.z;
@@ -2067,23 +2287,36 @@ function buildTrackObstacles() {
       z: gate.z + dz * frac + pz * lateral,
     });
     // Slalom: alternating rocks and spike cacti just off the racing line.
-    const slalomCount = Math.max(2, Math.round(len / 34 * density));
+    // Slalom levels pack them closer to the line; sparse levels barely any.
+    const slalomCount = style === 'sparse'
+      ? Math.max(0, Math.round(len / 70 * density))
+      : Math.max(2, Math.round(len / (style === 'slalom' ? 24 : 34) * density));
     for (let k = 0; k < slalomCount; k++) {
       const frac = 0.22 + (0.56 * (k + 0.5)) / slalomCount;
-      const lateral = (k % 2 === 0 ? 1 : -1) * (3.4 + (i % 3));
+      const lateral = (k % 2 === 0 ? 1 : -1) * ((style === 'slalom' ? 2.6 : 3.4) + (i % 3));
       const pos = at(frac, lateral);
       trackObstacles.push({ type: k % 2 === 0 ? 'rock' : 'cactus', x: pos.x, z: pos.z, r: 1.5, heading, cd: 0 });
     }
-    // One launch ramp per leg on longer legs, aimed down the track.
-    if (len > 55) {
+    // Launch ramps aimed down the track. Ramp levels get one per leg
+    // plus a second on long legs; other levels only on longer legs.
+    if (len > (style === 'ramps' ? 38 : 55)) {
       const pos = at(0.52, 0);
       trackObstacles.push({ type: 'ramp', x: pos.x, z: pos.z, r: 3.2, heading, cd: 0 });
+      if (style === 'ramps' && len > 85) {
+        const pos2 = at(0.8, 1.5);
+        trackObstacles.push({ type: 'ramp', x: pos2.x, z: pos2.z, r: 3.2, heading, cd: 0 });
+      }
     }
-    // Boost pad near the gate exit rewards a clean line.
+    // Boost pad near the gate exit rewards a clean line. Boost levels
+    // add a second pad mid-leg for fast straights.
     const boost = at(0.14, (i % 2 === 0 ? -2.2 : 2.2));
     trackObstacles.push({ type: 'boost', x: boost.x, z: boost.z, r: 3.4, heading, cd: 0 });
-    // Narrow post pair on technical/hard tracks: thread the needle.
-    if (density >= 0.8) {
+    if (style === 'boost' && len > 60) {
+      const boost2 = at(0.66, (i % 2 === 0 ? 2.2 : -2.2));
+      trackObstacles.push({ type: 'boost', x: boost2.x, z: boost2.z, r: 3.4, heading, cd: 0 });
+    }
+    // Narrow post pair on post levels and dense courses: thread the needle.
+    if (style === 'posts' || density >= 0.95) {
       const pos = at(0.78, 0);
       for (const side of [-1, 1]) {
         trackObstacles.push({ type: 'post', x: pos.x + px * side * 3.1, z: pos.z + pz * side * 3.1, r: 0.85, heading, cd: 0 });
@@ -2238,12 +2471,14 @@ function selectTrack(id, { reset = true } = {}) {
   GUST_ZONES = track.gustZones;
   try { sessionStorage.setItem('dune-wanderer-track', track.id); } catch { /* private mode */ }
   createRaceTrack();
-  document.querySelectorAll('[data-track]').forEach((el) => {
-    el.classList.toggle('selected', el.dataset.track === track.id);
-    el.setAttribute('aria-pressed', el.dataset.track === track.id ? 'true' : 'false');
+  document.querySelectorAll('[data-level]').forEach((el) => {
+    el.classList.toggle('selected', el.dataset.level === track.id);
+    el.setAttribute('aria-pressed', el.dataset.level === track.id ? 'true' : 'false');
   });
+  const mpSelect = $('mp-track-select');
+  if (mpSelect && mpSelect.value !== track.id) mpSelect.value = track.id;
   const note = $('track-note');
-  if (note) note.textContent = `${track.name} · ${track.difficulty} · ${track.gates.length} gates · ${track.laps} laps. ${track.blurb}`;
+  if (note) note.textContent = `${track.level === 0 ? track.name : `Level ${track.level}: ${track.name}`} · ${track.terrain} · ${track.difficulty} · ${track.gates.length} gates · ${track.laps} lap${track.laps > 1 ? 's' : ''}. ${track.blurb}`;
   if (reset && racers.length && race.phase !== 'countdown' && race.phase !== 'racing') resetRace();
   drawMinimap();
   return track;
@@ -2465,6 +2700,31 @@ function finishRace() {
   const rank = entries.findIndex((e) => e.isPlayer) + 1;
   race.results = entries;
   state.mode = 'finished';
+  // Pass rule: finishing a single-player race passes the level, any
+  // rank, and unlocks the next level. Online races do not change
+  // single-player progress. Replays of passed levels change nothing.
+  const finishedIndex = levelIndex(currentTrack);
+  let newlyUnlocked = null;
+  if (!multiplayer?.connected && finishedIndex === unlockedLevel && unlockedLevel < LEVELS.length - 1) {
+    unlockedLevel++;
+    saveProgress();
+    newlyUnlocked = LEVELS[unlockedLevel];
+  }
+  const unlockEl = $('finish-unlock');
+  if (unlockEl) {
+    unlockEl.textContent = newlyUnlocked
+      ? `Level passed! ${newlyUnlocked.level === 0 ? newlyUnlocked.name : `Level ${newlyUnlocked.level}: ${newlyUnlocked.name}`} unlocked.`
+      : !multiplayer?.connected && finishedIndex >= LEVELS.length - 1
+        ? 'Final level passed. You have beaten the desert.'
+        : '';
+  }
+  const nextButton = $('finish-next-button');
+  if (nextButton) {
+    const next = LEVELS[finishedIndex + 1];
+    const showNext = !!next && !multiplayer?.connected && isLevelUnlocked(finishedIndex + 1);
+    nextButton.classList.toggle('hidden', !showNext);
+    if (showNext) nextButton.textContent = `Next: ${next.level === 0 ? next.name : `Level ${next.level}: ${next.name}`}`;
+  }
   $('finish-title').textContent = rank === 1 ? `You win ${currentTrack.name}!` : `Finished ${ordinal(rank)} of ${entries.length}`;
   $('finish-time').textContent = `Total time ${formatTime(race.finishTime)} · Best lap ${race.bestLap ? formatTime(race.bestLap) : '--'}`;
   $('finish-laps').textContent = `Laps: ${race.lapTimes.map((t) => formatTime(t)).join(' · ')}`;
@@ -2502,7 +2762,7 @@ function updateLobbyUI(players, isHost) {
     + `<div class="lobby-row ai"><span>AI rivals fill the grid</span><span>${aiCount}</span></div>`;
   $('mp-start').classList.toggle('hidden', !isHost);
   $('mp-status').textContent = isHost
-    ? `Room ${multiplayer.roomCode} — share the code, then start when everyone is in.`
+    ? `Room ${multiplayer.roomCode}: share the code, then start when everyone is in.`
     : `Joined room ${multiplayer.roomCode}. Waiting for the host to start…`;
 }
 function wireMultiplayer() {
@@ -2647,15 +2907,18 @@ function wireLobby() {
 }
 
 function wireTrackSelect() {
-  document.querySelectorAll('[data-track]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      selectTrack(btn.dataset.track);
+  renderMpTrackSelect();
+  renderLevels();
+  renderHomeProgress();
+  const select = $('mp-track-select');
+  if (select) {
+    select.addEventListener('change', () => {
+      selectTrack(select.value);
       lobby?.refreshName();
-      showToast(`<strong>${currentTrack.name}</strong> · ${currentTrack.difficulty} · ${TRACK_GATES.length} gates · ${RACE_LAPS} laps.`, 2.5);
+      showToast(`<strong>${currentTrack.name}</strong> · ${currentTrack.terrain} · ${TRACK_GATES.length} gates · ${RACE_LAPS} laps.`, 2.5);
     });
-  });
+  }
 }
-
 
 function init() {
   buildHeightGrid();
@@ -2673,8 +2936,11 @@ function init() {
   createRaceTrack();
   createRacers();
   buildCompass();
-  camera.position.set(player.pos.x + 13, player.pos.y + 7, player.pos.z + 15);
-  camera.lookAt(player.pos.x, player.pos.y + 2, player.pos.z - 8);
+  camera.position.set(player.pos.x + 15, player.pos.y + 8, player.pos.z + 17);
+  camera.lookAt(player.pos.x, player.pos.y + 2.2, player.pos.z - 6);
+  // Home background sits at the highest unlocked level start; a first
+  // play therefore opens on the tutorial.
+  selectTrack(LEVELS[unlockedLevel].id);
   updateHud();
   drawMinimap();
   const params = new URLSearchParams(location.search);
@@ -2685,8 +2951,8 @@ function init() {
       player.pos.set(-3, groundY(-3, 50) + 0.12, 50);
       player.heading = Math.PI + 0.22;
       cameraYaw = player.heading;
-      fpLookYaw = 0;
-      fpPitch = -0.04;
+      chaseHeading = player.heading;
+      chaseSnapped = false;
     }
   }
   const simulate = (seconds = 1) => {
@@ -2706,21 +2972,36 @@ function init() {
     burrowers, buzzards, cacti, tornadoes, projectiles, colliders,
     worldRadius: WORLD_RADIUS, places: PLACES,
     startGame, restartGame, gustDash, resetRace, finishRace, racerProgress, playerProgress,
-    tracks: TRACKS, selectTrack, getTrack: () => currentTrack, getObstacles: () => trackObstacles, lobby: null,
+    tracks: TRACKS, levels: LEVELS, selectTrack, getTrack: () => currentTrack, getObstacles: () => trackObstacles, lobby: null,
+    showZone, getZone: () => currentZone, renderLevels,
+    getUnlockedLevel: () => unlockedLevel,
+    setUnlockedLevel: (value) => { unlockedLevel = clamp(Math.round(value) || 0, 0, LEVELS.length - 1); saveProgress(); renderLevels(); renderHomeProgress(); return unlockedLevel; },
+    isLevelUnlocked,
     simulate,
     getPerformance: () => ({ pixelRatio: renderer.getPixelRatio(), drawCalls: renderer.info.render.calls, triangles: renderer.info.render.triangles, geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures }),
     getCameraYaw: () => cameraYaw,
-    resetView: () => { fpLookYaw = 0; fpPitch = -0.04; },
-    getCameraPitch: () => clamp(fpPitch, -0.85, 1.25),
-    getView: () => ({ mode: 'first-person', yaw: cameraYaw, pitch: clamp(fpPitch, -0.85, 1.25), eyeHeight: 2.32 }),
+    resetView: () => { chaseHeading = player.heading; chaseSnapped = false; },
+    getSensitivity: () => steerSensitivity,
+    setSensitivity: (value) => setSteerSensitivity(value),
+    getCameraPitch: () => Math.atan2(camera.position.y - (player.pos.y + 1.7), Math.hypot(camera.position.x - player.pos.x, camera.position.z - player.pos.z)),
+    getView: () => ({
+      mode: 'third-person',
+      yaw: cameraYaw,
+      heading: player.heading,
+      sailVisible: !!player.sail?.visible,
+      headVisible: (player.headMeshes || []).every((m) => m.visible),
+      cameraPos: camera.position.toArray(),
+      playerPos: player.pos.toArray(),
+      distance: camera.position.distanceTo(player.pos),
+      behind: (() => { const f = new THREE.Vector3(Math.sin(player.heading), 0, Math.cos(player.heading)); const toCam = camera.position.clone().sub(player.pos).setY(0).normalize(); return -f.dot(toCam); })(),
+    }),
     cactusSummary: () => ({ total: cacti.length, shooters: cacti.filter((c) => c.shooter).length, range: 22 }),
     multiplayer: null,
   };
   wireMultiplayer();
   wireTrackSelect();
-  const savedTrack = sessionStorage.getItem('dune-wanderer-track');
-  if (savedTrack && savedTrack !== currentTrack.id) selectTrack(savedTrack);
-  else selectTrack(currentTrack.id);
+  wireSensitivity();
+  selectTrack(currentTrack.id);
   wireLobby();
   animate();
 }

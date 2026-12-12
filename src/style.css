@@ -19,7 +19,7 @@ html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background:
 body { position: fixed; inset: 0; }
 button { font: inherit; }
 #game-shell, #game-canvas { position: fixed; inset: 0; width: 100%; height: 100dvh; }
-#game-canvas canvas { display: block; width: 100%; height: 100%; cursor: none; }
+#game-canvas canvas { display: block; width: 100%; height: 100%; }
 .hidden { display: none !important; }
 .panel {
   background: linear-gradient(145deg, rgba(82, 49, 20, 0.42), rgba(43, 28, 17, 0.34));
@@ -115,8 +115,8 @@ button { font: inherit; }
   .controls-card { max-width: 520px; }
   .start-copy h1 { font-size: 52px; }
   .tagline { font-size: 16px; }
-  /* The phone start screen must fit without scrolling: the long lobby
-     explanation hides here (the status line already says the same thing). */
+  /* Small screens: hide the long lobby explanation (the status line
+     already says the same thing) so the start screen fits. */
   .mp-note { display: none; }
   #mp-panel { margin-top: 10px; padding: 10px 12px; }
   #mp-panel h2 { font-size: 18px; }
@@ -174,3 +174,125 @@ button { font: inherit; }
 .start-copy h1 { font-size: clamp(46px, 6vw, 72px); }
 .tagline { font-size: clamp(15px, 1.5vw, 19px); }
 .controls-card { position: sticky; top: 0; }
+
+/* Steering sensitivity setting (start + pause). */
+.sensitivity-box { max-width: 560px; margin: 10px 0 14px; padding: 10px 14px 8px; }
+.sensitivity-box label { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; font-weight: 850; }
+.sensitivity-box label strong { color: var(--gold); }
+.sensitivity-box input[type="range"] { width: 100%; min-height: 34px; accent-color: var(--ember); cursor: pointer; }
+.sensitivity-scale { display: flex; justify-content: space-between; color: var(--muted); font-size: 10px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; }
+.menu-card .sensitivity-box { max-width: none; text-align: left; }
+
+/* Fitted start screen: zoomed out, full width, scrolls inside the screen
+   when content is taller than the viewport. No sideways scroll, nothing
+   cut off at any window size. */
+#start-screen {
+  width: 100%; max-width: 100vw; height: 100dvh;
+  overflow-y: auto; overflow-x: hidden;
+  overscroll-behavior: contain;
+  box-sizing: border-box;
+}
+.start-copy, .controls-card { min-width: 0; max-width: 100%; }
+#mp-panel, #track-select, .sensitivity-box { max-width: 100%; }
+.mp-field input, #mp-code { min-width: 0; }
+@media (max-width: 860px) {
+  #start-screen {
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start; gap: 10px;
+    padding: calc(var(--safe-top) + 10px) calc(var(--safe-right) + 12px) calc(var(--safe-bottom) + 14px) calc(var(--safe-left) + 12px);
+    font-size: 14px;
+  }
+  .start-copy h1 { font-size: clamp(34px, 10vw, 44px); margin: 3px 0 5px; }
+  .tagline { font-size: 13.5px; line-height: 1.35; margin: 0; }
+  #track-select { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 9px 0 5px; }
+  .track-card { padding: 8px 8px; min-width: 0; }
+  .track-card strong { font-size: 12px; }
+  .track-card span { font-size: 9px; line-height: 1.3; }
+  .sensitivity-box { margin: 7px 0 10px; padding: 8px 12px 5px; }
+  #start-button { padding: 12px 22px; }
+  .start-note { font-size: 11.5px; line-height: 1.4; margin: 7px 0; }
+  #mp-panel { margin-top: 9px; padding: 10px 12px; }
+  #mp-panel h2 { font-size: 17px; margin: 2px 0 5px; }
+  .mp-row { gap: 7px; }
+  .mp-row .primary-button, .mp-row .secondary-button { padding: 10px 14px; }
+  #mp-code { width: 82px; }
+  .controls-card { display: block; max-width: none; padding: 11px 13px; position: static; }
+  .controls-card h2 { font-size: 18px; margin-bottom: 7px; }
+  .controls-grid { gap: 6px 10px; font-size: 11px; }
+  .warning { margin-top: 8px; padding: 8px 9px; font-size: 11px; }
+}
+@media (orientation: landscape) and (max-height: 520px) {
+  #start-screen {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 300px);
+    align-items: start; gap: 16px;
+    padding: calc(var(--safe-top) + 6px) calc(var(--safe-right) + 14px) calc(var(--safe-bottom) + 10px) calc(var(--safe-left) + 14px);
+  }
+  .start-copy h1 { font-size: 36px; margin: 2px 0 4px; }
+  .tagline { font-size: 12.5px; line-height: 1.3; margin: 0; }
+  #track-select { margin: 8px 0 4px; }
+  .sensitivity-box { margin: 6px 0 9px; padding: 7px 12px 4px; }
+  #start-button { padding: 10px 20px; }
+  .start-note { font-size: 11px; margin: 6px 0; }
+  #mp-panel { margin-top: 8px; padding: 9px 12px; }
+  .controls-card { padding: 10px 12px; }
+  .controls-card h2 { font-size: 17px; margin-bottom: 6px; }
+  .controls-grid { gap: 5px 9px; font-size: 10.5px; }
+  .warning { display: none; }
+}
+
+/* Minimal home + deeper zones. Home lists nothing: title, two doors,
+   sensitivity. Levels live in Single Player, the lobby in Multiplayer. */
+#start-screen { grid-template-columns: minmax(0, 560px); align-content: center; }
+.home-actions { display: grid; gap: 12px; max-width: 420px; margin: 22px 0 6px; }
+.home-button { width: 100%; padding: 18px 26px; font-size: 19px; text-align: left; }
+#home-progress { min-height: 18px; font-weight: 800; color: var(--gold); }
+.zone-screen {
+  display: grid; grid-template-columns: minmax(0, 640px) 330px;
+  align-items: start; gap: 30px; padding: 34px 42px;
+  width: 100%; max-width: 100vw; height: 100dvh;
+  overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
+  background: linear-gradient(90deg, rgba(62,36,12,0.72), rgba(62,36,12,0.38) 55%, rgba(62,36,12,0.08) 85%), linear-gradient(0deg, rgba(82,45,10,0.46), transparent 55%);
+  box-sizing: border-box;
+}
+#multi-screen { grid-template-columns: minmax(0, 600px); }
+.zone-copy { min-width: 0; max-width: 100%; }
+.back-button { padding: 9px 16px; margin-bottom: 16px; }
+.zone-title { margin: 6px 0 8px; font-family: Georgia, "Times New Roman", serif; font-size: clamp(38px, 5vw, 58px); line-height: 1; text-shadow: 0 8px 42px rgba(80,40,0,0.48); }
+.zone-note { max-width: 560px; color: #fff3d6; line-height: 1.45; }
+#level-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; max-width: 640px; margin: 14px 0 8px; }
+.level-card { text-align: left; padding: 11px 13px; border-radius: 13px; border: 1px solid var(--line); background: rgba(43,28,17,0.5); color: var(--ink); cursor: pointer; min-width: 0; }
+.level-card strong { display: block; font-family: Georgia, serif; font-size: 16px; }
+.level-card span { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; line-height: 1.35; }
+.level-card .level-state { color: var(--gold); font-weight: 900; letter-spacing: 0.06em; text-transform: uppercase; font-size: 10px; }
+.level-card.selected { border-color: var(--gold); background: linear-gradient(145deg, rgba(255,209,102,0.34), rgba(255,140,66,0.24)); box-shadow: 0 8px 24px rgba(146,72,10,0.3); }
+.level-card.locked { opacity: 0.55; cursor: not-allowed; filter: grayscale(0.5); }
+.level-card.locked .level-state { color: #ffb1a8; }
+.level-card.tutorial-next { border-color: var(--gold); box-shadow: 0 0 0 2px rgba(255,209,102,0.45), 0 10px 28px rgba(146,72,10,0.35); }
+.mp-field select { flex: 1; min-width: 0; padding: 9px 11px; border-radius: 10px; border: 1px solid var(--line); background: rgba(255,255,255,0.12); color: var(--ink); font: inherit; }
+.mp-field select option { color: #351b03; }
+.mp-field { margin-top: 9px; }
+.finish-unlock { color: var(--gold); font-weight: 900; }
+@media (max-width: 860px) {
+  #start-screen { align-content: center; }
+  .home-actions { margin: 16px 0 4px; }
+  .home-button { padding: 16px 20px; font-size: 17px; }
+  .zone-screen, #multi-screen {
+    grid-template-columns: minmax(0, 1fr); gap: 10px;
+    padding: calc(var(--safe-top) + 10px) calc(var(--safe-right) + 12px) calc(var(--safe-bottom) + 14px) calc(var(--safe-left) + 12px);
+    font-size: 14px;
+  }
+  .zone-title { font-size: 34px; }
+  .zone-note { font-size: 13px; margin: 0; }
+  #level-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+  .level-card { padding: 9px 10px; }
+  .level-card strong { font-size: 13.5px; }
+  .level-card span { font-size: 9.5px; }
+  .back-button { margin-bottom: 10px; }
+}
+@media (orientation: landscape) and (max-height: 520px) {
+  .zone-screen { grid-template-columns: minmax(0, 1fr) minmax(0, 300px); gap: 16px; padding: calc(var(--safe-top) + 6px) calc(var(--safe-right) + 14px) calc(var(--safe-bottom) + 10px) calc(var(--safe-left) + 14px); }
+  #multi-screen { grid-template-columns: minmax(0, 560px); }
+  .zone-title { font-size: 32px; }
+  .home-actions { grid-template-columns: 1fr 1fr; max-width: 560px; margin: 14px 0 4px; }
+  .home-button { padding: 14px 18px; font-size: 16px; }
+}

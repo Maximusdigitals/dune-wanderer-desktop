@@ -34,14 +34,52 @@ const results = {};
   await page.goto(baseUrl, { waitUntil: 'networkidle', timeout: 45000 });
   await page.waitForTimeout(1800);
   await page.screenshot({ path: 'screenshots/start-desktop.png' });
+  // Minimal home: title, Single Player, Multiplayer, sensitivity only.
+  // No level list, no lobby list, no room code on the front.
+  const homeUi = await page.evaluate(() => ({
+    single: !!document.getElementById('open-single'),
+    multi: !!document.getElementById('open-multi'),
+    sensitivity: !!document.getElementById('sensitivity-slider'),
+    sensitivityValue: document.getElementById('sensitivity-value').textContent,
+    levelListVisible: !!document.getElementById('level-list')?.offsetParent,
+    onlineVisible: !!document.getElementById('online-list')?.offsetParent,
+    codeVisible: !!document.getElementById('mp-code')?.offsetParent,
+    progress: document.getElementById('home-progress').textContent,
+    unlocked: window.__DUNE_WANDERER__.getUnlockedLevel(),
+  }));
+  // Multiplayer zone: click in to the deeper lobby screen, then back.
+  await page.click('#open-multi');
+  await page.waitForTimeout(400);
   const mpUi = await page.evaluate(() => ({
     create: !!document.getElementById('mp-create'),
     join: !!document.getElementById('mp-join'),
     code: !!document.getElementById('mp-code'),
     name: !!document.getElementById('mp-name'),
+    online: !!document.getElementById('online-list'),
+    levelSelect: document.getElementById('mp-track-select')?.options.length,
     status: document.getElementById('mp-status').textContent,
+    zone: window.__DUNE_WANDERER__.getZone(),
   }));
-  await page.click('#start-button');
+  await page.screenshot({ path: 'screenshots/multiplayer-zone-desktop.png' });
+  await page.click('#multi-screen [data-back-home]');
+  // Single Player zone: tutorial unlocked, the rest locked on a fresh save.
+  await page.click('#open-single');
+  await page.waitForTimeout(400);
+  const singleUi = await page.evaluate(() => ({
+    zone: window.__DUNE_WANDERER__.getZone(),
+    cards: document.querySelectorAll('.level-card').length,
+    locked: document.querySelectorAll('.level-card.locked').length,
+    tutorialText: document.querySelector('[data-level="tutorial-camp-run"]')?.textContent,
+  }));
+  await page.screenshot({ path: 'screenshots/single-player-levels-desktop.png' });
+  // Locked level must not start a race.
+  await page.click('[data-level="storm-grand-prix"]', { force: true }); // aria-disabled locked card
+  await page.waitForTimeout(300);
+  const lockedClick = await page.evaluate(() => ({
+    mode: window.__DUNE_WANDERER__.state.mode,
+    zone: window.__DUNE_WANDERER__.getZone(),
+  }));
+  await page.click('[data-level="tutorial-camp-run"]');
   await page.waitForFunction(() => window.__DUNE_WANDERER__?.race.phase === 'countdown', null, { timeout: 10000 });
   const countdown = await page.evaluate(() => ({
     phase: window.__DUNE_WANDERER__?.race.phase,
@@ -103,15 +141,13 @@ const results = {};
     speed: window.__DUNE_WANDERER__?.player.speed,
   }));
   await page.keyboard.up('KeyW');
-  // Mouse look: click to lock, then move the mouse and watch the view yaw.
-  await page.mouse.click(800, 450);
-  await page.waitForTimeout(300);
-  await page.evaluate(() => window.__DUNE_WANDERER__.resetView());
-  await page.evaluate(() => window.__DUNE_WANDERER__.simulate(0.2));
+  // Third-person chase camera: behind the character and sail, sail and
+  // head visible, zoomed out. No mouse look: moving the mouse must not
+  // turn the view away from the boat heading.
+  await page.evaluate(() => window.__DUNE_WANDERER__.simulate(0.5));
   const viewBefore = await page.evaluate(() => window.__DUNE_WANDERER__.getView());
-  await page.mouse.move(1000, 450, { steps: 10 });
+  await page.mouse.move(1200, 200, { steps: 10 });
   await page.waitForTimeout(300);
-  // cameraYaw only syncs from the look offset once a frame steps.
   await page.evaluate(() => window.__DUNE_WANDERER__.simulate(0.2));
   const viewAfter = await page.evaluate(() => window.__DUNE_WANDERER__.getView());
   // Next-gate HUD + standings are live.
@@ -151,7 +187,7 @@ const results = {};
     return { viewport: { width: innerWidth, height: innerHeight }, rects, centerCoveredBy, outside };
   });
 
-  results.desktop = { mpUi, countdown, before, sailing, steered, speedBeforeBrake, braked, speedBeforeBoost, boosted, viewBefore, viewAfter, raceHud, hud, errors };
+  results.desktop = { homeUi, mpUi, singleUi, lockedClick, countdown, before, sailing, steered, speedBeforeBrake, braked, speedBeforeBoost, boosted, viewBefore, viewAfter, raceHud, hud, errors };
   await page.close();
 }
 
@@ -191,7 +227,12 @@ console.log(JSON.stringify(results, null, 2));
 
 const failures = [];
 const d = results.desktop;
-if (!d.mpUi.create || !d.mpUi.join || !d.mpUi.code || !d.mpUi.name) failures.push(`multiplayer UI missing: ${JSON.stringify(d.mpUi)}`);
+if (!d.homeUi.single || !d.homeUi.multi || !d.homeUi.sensitivity) failures.push(`minimal home missing doors/sensitivity: ${JSON.stringify(d.homeUi)}`);
+if (d.homeUi.levelListVisible || d.homeUi.onlineVisible || d.homeUi.codeVisible) failures.push(`home is not minimal, lists showing up front: ${JSON.stringify(d.homeUi)}`);
+if (d.homeUi.unlocked !== 0) failures.push(`fresh save should start at tutorial: ${JSON.stringify(d.homeUi)}`);
+if (!d.mpUi.create || !d.mpUi.join || !d.mpUi.code || !d.mpUi.name || !d.mpUi.online || d.mpUi.levelSelect !== 11 || d.mpUi.zone !== 'multi') failures.push(`multiplayer zone incomplete: ${JSON.stringify(d.mpUi)}`);
+if (d.singleUi.zone !== 'single' || d.singleUi.cards !== 11 || d.singleUi.locked !== 10) failures.push(`single player zone wrong: ${JSON.stringify(d.singleUi)}`);
+if (d.lockedClick.mode === 'playing') failures.push('locked level started a race');
 if (d.countdown.phase !== 'countdown' || !d.countdown.visible) failures.push(`desktop countdown missing: ${JSON.stringify(d.countdown)}`);
 if (d.before.mode !== 'playing') failures.push('game did not enter playing mode');
 if (!(d.sailing.speed > 5)) failures.push(`W did not build clear sail speed: ${d.sailing.speed}`);
@@ -201,9 +242,11 @@ if (!(Math.abs(d.steered.heading - d.sailing.heading) > 0.25)) failures.push('D 
 if (!(d.speedBeforeBrake > 6)) failures.push(`brake test staging failed, boat not fast before braking: ${d.speedBeforeBrake}`);
 if (!(d.braked.speed < d.speedBeforeBrake * 0.6)) failures.push(`S braking did not slow boat enough: ${d.speedBeforeBrake} -> ${d.braked.speed}`);
 if (!(d.boosted.dashT > 0.2 && d.boosted.dashCd > 0)) failures.push(`Shift boost did not fire: ${JSON.stringify(d.boosted)}`);
-if (!(Math.abs(d.viewAfter.yaw - d.viewBefore.yaw) > 0.1)) failures.push(`mouse look did not turn the view: ${d.viewBefore.yaw} -> ${d.viewAfter.yaw}`);
+if (d.viewBefore.mode !== 'third-person' || !d.viewBefore.sailVisible || !d.viewBefore.headVisible) failures.push(`not third person with sail/head visible: ${JSON.stringify(d.viewBefore)}`);
+if (!(d.viewBefore.distance > 10 && d.viewBefore.behind > 0.75)) failures.push(`chase camera not behind and zoomed out: ${JSON.stringify(d.viewBefore)}`);
+if (Math.abs(d.viewAfter.yaw - d.viewAfter.heading) > 0.6) failures.push(`mouse moved the camera off the boat heading: ${JSON.stringify(d.viewAfter)}`);
 if (d.raceHud.rivals !== 4) failures.push(`expected 4 AI rivals, got ${d.raceHud.rivals}`);
-if (!d.raceHud.lap.includes('Lap 1') || !/Gate \d+ \/ (6|10|14)/.test(d.raceHud.gateCount)) failures.push(`race HUD wrong: ${JSON.stringify(d.raceHud)}`);
+if (!d.raceHud.lap.includes('Lap 1') || !/Gate \d+ \/ 4/.test(d.raceHud.gateCount)) failures.push(`race HUD wrong: ${JSON.stringify(d.raceHud)}`);
 if (!d.raceHud.standings.includes('You') || !d.raceHud.standings.includes('Amber')) failures.push(`standings missing racers: ${d.raceHud.standings}`);
 if (d.hud.centerCoveredBy.length) failures.push(`HUD covers center: ${d.hud.centerCoveredBy.join(', ')}`);
 if (d.hud.outside.length) failures.push(`HUD outside viewport: ${d.hud.outside.join(', ')}`);
