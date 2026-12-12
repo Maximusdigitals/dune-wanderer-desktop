@@ -2,7 +2,7 @@
 
 Desktop-only OpenGame submission version. Gameplay is synced from the mobile playtest version; this copy contains keyboard controls only.
 
-A third-person leveling desert racing game for OpenGame Game Jam #1. You are a sandman surfing rolling dunes on a wind-powered board with a sail, camera behind the sail. The home screen is minimal: Single Player and Multiplayer. Single Player starts with a tutorial, then 10 levels of increasing difficulty, each a different dune circuit (oasis water run, bone field slalom, ruins tight turns, cave mouth run, glass dunes sprint, watchtower spiral, tornado plain, ridge climb, cave and crown, storm grand final). Finish a race to pass the level and unlock the next; progress is saved on the device and unlocked levels can be replayed. Multiplayer is a deeper zone: see who is online in the free public lobby, request a match, or join with a room code, with AI rivals filling empty slots.
+A third-person leveling desert runner game for OpenGame Game Jam #1. You are a sandman surfing rolling dunes on a wind-powered board with a sail, camera behind the sail. The wanderer runs forward on his own along a straight track with gentle bends: change lane, jump obstacles, boost through enemies, grab gold sun shards. No laps, no circuits. The home screen is minimal: Single Player and Multiplayer. Single Player starts with a tutorial, then 10 levels of increasing difficulty, each a different linear route through the landmarks (oasis run, bone field dash, ruins sprint, cave mouth run, glass dunes sprint, watchtower run, tornado plain, ridge descent, cave and crown, storm final). Finish a run to pass the level and unlock the next; rank, grade and score come from time, shards and enemies defeated. Progress is saved on the device and unlocked levels can be replayed. Multiplayer is a deeper zone: see who is online in the free public lobby, request a match, or join with a room code, with AI rivals filling empty slots.
 
 ## Run locally
 
@@ -24,17 +24,19 @@ The production build is a static Vite site in `dist/`.
 
 ## Controls
 
-- **W or Up:** hold to sail faster
-- **A / D or Left / Right:** steer left / right and tilt the board
-- **S or Down:** brake
+You run forward on your own and speed builds through the level. Three lanes.
+
+- **A / D or Left / Right:** change lane left / right
+- **Space:** jump (ramps launch you higher)
+- **Hold Shift or W / Up:** boost while held, drains the boost meter
+- **S or Down:** slam down fast, land on enemies to defeat them
 - **Camera:** third person, behind the character and sail, follows on its own
-- **Steering sensitivity:** slider on the home and pause screens (40% gentle to 180% sharp, default 75%, saved)
-- **Shift:** boost (gust dash, 2.15 s recharge)
+- **Sensitivity:** slider on the home and pause screens (40% gentle to 180% sharp, default 75%, saved)
 - **R:** restart after finishing
 - **Esc:** pause
 - **M:** mute
 
-Release **W** to coast. Pass every gold gate in order. The next gate is marked with a gold diamond, a compass marker, and the minimap. Wrong way shows a warning; the gate stays open until you pass it. Hazards (rocks, spike cacti, tornadoes, sand maws, buzzards) slow you down, they never end the race. Blue tailwind rings push you faster.
+Boosting smashes through enemies (sand maws, buzzards, spike cacti); landing on them defeats them too and bounces you. Hitting a rock, barrier, spike cactus or sand pit without boost stumbles you and costs speed, never a life. Gold sun shards and boost pads refill the boost meter. The finish line ends the level.
 
 ## Race online: real multiplayer, free
 
@@ -43,7 +45,7 @@ No account, no paid server. The game uses peer-to-peer WebRTC through the free P
 - **Create room:** type your name, tap Create room, share the 4-letter code.
 - **Join:** type your name and the code, tap Join.
 - The host sees the lobby and taps Start race and everyone counts down to the same start time.
-- Positions, heading, speed, gate, lap and finish sync at 10 Hz; remote racers are interpolated locally.
+- Positions, heading, speed, distance along the route, lane and finish sync at 10 Hz; remote racers are interpolated locally.
 - AI rivals fill every slot a real player does not take. If a player drops out mid-race, AI takes over their sail and the race goes on.
 - Up to 5 racers in a room (you + 4).
 
@@ -53,15 +55,14 @@ If the free lobby server is down, room create/join fails with a plain message an
 ## Current slice
 
 - One large bounded desert region (205-unit radius) with procedural rolling dunes, blue sky, bright sun, wind-blown sand, distant mesas, rocks, cacti, bones, palms, ruins, a watchtower, camp, three oases, an outpost, glass dunes, and three sand caves.
-- Tutorial plus 10 levels, each a different marked circuit through the landmarks with a packed darker-sand track ribbon following the circuit (carved banks, cream edge lines, stone edging, marker posts with pennants and rope lines, painted direction chevrons), a checkered start/finish line, gold gate rings, flags, a next-gate diamond, compass marker, minimap circuit, and live standings. Locked levels are shown locked in the Single Player zone; finishing a race unlocks the next.
-- 1 to 3 laps by level, race timer, lap times, best lap, live position, wrong-way warning, and a finish screen with total time, rank, and next-level unlock.
-- 4 AI sand-sail rivals with gentle rubber-banding, visible ahead/behind, overtaking matters.
-- Sand-sail movement with steering tilt, slope acceleration, wind gusts, braking, boost, tailwind zones, airtime off crests, landing feedback, crashes, and sand spray.
-- Genuine recorded sound: real desert-wind and gust field recordings loop under the race (wind and sand spray rise with speed), with recorded splash, thud, landing crunch and musical gate/countdown/finish hits. No synthesized beeps. Mute with M.
-- Racing hazards only: rocks and ruin blocks slow you on a crash, a hidden minority of identical-looking cacti shoot spikes, roaming tornadoes pull or throw the board, sand maws burst from the sand and slow you, buzzards circle overhead and buffet you on a dive.
-- Minimal home screen (Single Player, Multiplayer, sensitivity), Single Player level zone, Multiplayer lobby zone, compact transparent corner HUD, slim compass, small minimap, pause, restart, countdown, and finish state. Third-person chase camera behind the character and sail, zoomed out, sail visible.
+- Tutorial plus 10 levels, each a different linear route through the landmarks with a packed darker-sand track ribbon (carved banks, cream edge lines, stone edging, marker posts with pennants and rope lines, painted direction chevrons), checkered start and finish lines, a finish diamond, compass marker, minimap route, and live standings. Locked levels are shown locked in the Single Player zone; finishing a run unlocks the next.
+- Auto-forward three-lane running with speed building through the level, held boost with a meter, jumping, ramps, sand-pit gaps, barrier rows, tornado crossings, gold sun shards, and enemies defeated by boosting through them or landing on them. Obstacles stumble, never kill.
+- Finish screen with time, rank, grade (S/A/B/C), score, shards and enemies defeated, and next-level unlock.
+- 4 AI sand-sail rivals running the same route with gentle rubber-banding, visible ahead and behind.
+- Genuine recorded sound: real desert-wind and gust field recordings loop under the run (wind and sand spray rise with speed), with recorded splash, thud, landing crunch and musical countdown/finish hits, plus jump, collect, defeat and stumble voices from the same CC0 set. No synthesized beeps. Mute with M.
+- Minimal home screen (Single Player, Multiplayer, sensitivity), Single Player level zone, Multiplayer lobby zone, compact transparent corner HUD with boost meter, slim compass, small minimap, pause, restart, countdown, and finish state. Third-person chase camera behind the character and sail, zoomed out, sail visible.
 - Online multiplayer over free PeerJS cloud signalling (see above).
-- Performance-conscious instancing for rocks, cacti, dry grass, bones, clouds, gates and rival sails; pixel ratio capped at 1.5, 1024 shadow map, cached terrain heightfield, dormant sand maws hidden until they wake, small-decor shadow culling, and resize handling.
+- Performance-conscious instancing for rocks, cacti, dry grass, bones, clouds, track obstacles, enemies, shards and rival sails; pixel ratio capped at 1.5, 1024 shadow map, cached terrain heightfield, dormant sand maws hidden until they wake, small-decor shadow culling, and resize handling.
 
 ## Sound credits
 

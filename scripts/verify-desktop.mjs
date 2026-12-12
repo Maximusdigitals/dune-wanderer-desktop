@@ -28,7 +28,7 @@ async function makePage(viewport) {
 
 const results = {};
 
-// Desktop start + race gameplay: countdown, sail, steer, brake, boost, mouse look.
+// Desktop runner: countdown, auto-forward, lane keys, jump, slam, held boost.
 {
   const { page, errors } = await makePage({ width: 1600, height: 900 });
   await page.goto(baseUrl, { waitUntil: 'networkidle', timeout: 45000 });
@@ -91,56 +91,54 @@ const results = {};
   await page.waitForFunction(() => window.__DUNE_WANDERER__?.race.phase === 'racing', null, { timeout: 5000 });
   const before = await page.evaluate(() => ({
     mode: window.__DUNE_WANDERER__.state.mode,
-    pos: window.__DUNE_WANDERER__?.player.pos.toArray(),
-    heading: window.__DUNE_WANDERER__?.player.heading,
-    speed: window.__DUNE_WANDERER__?.player.speed,
-    lap: window.__DUNE_WANDERER__?.race.lap,
-    gate: window.__DUNE_WANDERER__?.race.gateIndex,
+    pos: window.__DUNE_WANDERER__.player.pos.toArray(),
+    s: window.__DUNE_WANDERER__.player.s,
+    speed: window.__DUNE_WANDERER__.player.speed,
+    lane: window.__DUNE_WANDERER__.player.lane,
   }));
-  await page.keyboard.down('KeyW');
-  // Hold W and fast-forward game time: the key state is live, simulate()
-  // steps the boat without waiting on slow headless frames.
+  // Auto-forward: no key held, the runner runs on his own.
   await page.evaluate(() => window.__DUNE_WANDERER__.simulate(3));
   const sailing = await page.evaluate(() => ({
-    pos: window.__DUNE_WANDERER__?.player.pos.toArray(),
-    heading: window.__DUNE_WANDERER__?.player.heading,
-    speed: window.__DUNE_WANDERER__?.player.speed,
+    pos: window.__DUNE_WANDERER__.player.pos.toArray(),
+    s: window.__DUNE_WANDERER__.player.s,
+    speed: window.__DUNE_WANDERER__.player.speed,
   }));
-  const headingBeforeSteer = sailing.heading;
-  await page.keyboard.down('KeyD');
-  await page.evaluate(() => window.__DUNE_WANDERER__.simulate(1.5));
-  await page.keyboard.up('KeyD');
+  // D changes one lane right, A back left.
+  await page.keyboard.press('KeyD');
+  await page.evaluate(() => window.__DUNE_WANDERER__.simulate(0.6));
   const steered = await page.evaluate(() => ({
-    pos: window.__DUNE_WANDERER__?.player.pos.toArray(),
-    heading: window.__DUNE_WANDERER__?.player.heading,
-    speed: window.__DUNE_WANDERER__?.player.speed,
+    lane: window.__DUNE_WANDERER__.player.lane,
+    lateral: window.__DUNE_WANDERER__.player.lateral,
   }));
+  await page.keyboard.press('KeyA');
+  await page.evaluate(() => window.__DUNE_WANDERER__.simulate(0.6));
+  const steeredBack = await page.evaluate(() => window.__DUNE_WANDERER__.player.lane);
   await page.screenshot({ path: 'screenshots/gameplay-desktop.png' });
-  // Rebuild speed before braking: a hard carve (or a hazard hit) can leave
-  // the boat near stopped, and braking from near-zero runs into reverse,
-  // which makes an |speed| comparison meaningless. Stage a fast boat.
-  await page.evaluate(() => window.__DUNE_WANDERER__.simulate(2));
-  const speedBeforeBrake = await page.evaluate(() => window.__DUNE_WANDERER__?.player.speed);
-  await page.keyboard.up('KeyW');
-  await page.keyboard.down('KeyS');
+  // Space jumps, S slams down.
+  await page.evaluate(() => { const g = window.__DUNE_WANDERER__; g.player.airborne = false; g.player.jumpY = 0; });
+  await page.keyboard.press('Space');
+  await page.evaluate(() => window.__DUNE_WANDERER__.simulate(0.25));
+  const jumped = await page.evaluate(() => ({
+    airborne: window.__DUNE_WANDERER__.player.airborne,
+    jumpY: window.__DUNE_WANDERER__.player.jumpY,
+  }));
+  await page.keyboard.press('KeyS');
+  await page.evaluate(() => window.__DUNE_WANDERER__.simulate(0.4));
+  const slammed = await page.evaluate(() => ({
+    airborne: window.__DUNE_WANDERER__.player.airborne,
+    jumpY: window.__DUNE_WANDERER__.player.jumpY,
+  }));
+  // Hold Shift to boost while held.
+  await page.evaluate(() => { const g = window.__DUNE_WANDERER__; g.player.boostMeter = 90; g.simulate(1); });
+  const speedBeforeBoost = await page.evaluate(() => window.__DUNE_WANDERER__.player.speed);
+  await page.keyboard.down('ShiftLeft');
   await page.evaluate(() => window.__DUNE_WANDERER__.simulate(1.5));
-  await page.keyboard.up('KeyS');
-  const braked = await page.evaluate(() => ({
-    pos: window.__DUNE_WANDERER__?.player.pos.toArray(),
-    heading: window.__DUNE_WANDERER__?.player.heading,
-    speed: window.__DUNE_WANDERER__?.player.speed,
-  }));
-  // Boost: Shift fires the gust dash.
-  await page.keyboard.down('KeyW');
-  await page.evaluate(() => window.__DUNE_WANDERER__.simulate(2));
-  const speedBeforeBoost = await page.evaluate(() => window.__DUNE_WANDERER__?.player.speed);
-  await page.keyboard.press('ShiftLeft');
   const boosted = await page.evaluate(() => ({
-    dashT: window.__DUNE_WANDERER__?.player.dashT,
-    dashCd: window.__DUNE_WANDERER__?.player.dashCd,
-    speed: window.__DUNE_WANDERER__?.player.speed,
+    boosting: window.__DUNE_WANDERER__.player.boosting,
+    speed: window.__DUNE_WANDERER__.player.speed,
+    meter: window.__DUNE_WANDERER__.player.boostMeter,
   }));
-  await page.keyboard.up('KeyW');
+  await page.keyboard.up('ShiftLeft');
   // Third-person chase camera: behind the character and sail, sail and
   // head visible, zoomed out. No mouse look: moving the mouse must not
   // turn the view away from the boat heading.
@@ -150,7 +148,7 @@ const results = {};
   await page.waitForTimeout(300);
   await page.evaluate(() => window.__DUNE_WANDERER__.simulate(0.2));
   const viewAfter = await page.evaluate(() => window.__DUNE_WANDERER__.getView());
-  // Next-gate HUD + standings are live.
+  // Progress/finish HUD + standings are live.
   const raceHud = await page.evaluate(() => ({
     lap: document.getElementById('race-lap').textContent,
     time: document.getElementById('race-time').textContent,
@@ -187,7 +185,7 @@ const results = {};
     return { viewport: { width: innerWidth, height: innerHeight }, rects, centerCoveredBy, outside };
   });
 
-  results.desktop = { homeUi, mpUi, singleUi, lockedClick, countdown, before, sailing, steered, speedBeforeBrake, braked, speedBeforeBoost, boosted, viewBefore, viewAfter, raceHud, hud, errors };
+  results.desktop = { homeUi, mpUi, singleUi, lockedClick, countdown, before, sailing, steered, steeredBack, jumped, slammed, speedBeforeBoost, boosted, viewBefore, viewAfter, raceHud, hud, errors };
   await page.close();
 }
 
@@ -235,18 +233,18 @@ if (d.singleUi.zone !== 'single' || d.singleUi.cards !== 11 || d.singleUi.locked
 if (d.lockedClick.mode === 'playing') failures.push('locked level started a race');
 if (d.countdown.phase !== 'countdown' || !d.countdown.visible) failures.push(`desktop countdown missing: ${JSON.stringify(d.countdown)}`);
 if (d.before.mode !== 'playing') failures.push('game did not enter playing mode');
-if (!(d.sailing.speed > 5)) failures.push(`W did not build clear sail speed: ${d.sailing.speed}`);
-const moved = Math.hypot(d.sailing.pos[0] - d.before.pos[0], d.sailing.pos[2] - d.before.pos[2]);
-if (!(moved > 3)) failures.push(`boat did not move enough under W: ${moved}`);
-if (!(Math.abs(d.steered.heading - d.sailing.heading) > 0.25)) failures.push('D steering did not change heading enough');
-if (!(d.speedBeforeBrake > 6)) failures.push(`brake test staging failed, boat not fast before braking: ${d.speedBeforeBrake}`);
-if (!(d.braked.speed < d.speedBeforeBrake * 0.6)) failures.push(`S braking did not slow boat enough: ${d.speedBeforeBrake} -> ${d.braked.speed}`);
-if (!(d.boosted.dashT > 0.2 && d.boosted.dashCd > 0)) failures.push(`Shift boost did not fire: ${JSON.stringify(d.boosted)}`);
+if (!(d.sailing.speed > 5)) failures.push(`auto-run did not build speed: ${d.sailing.speed}`);
+if (!(d.sailing.s > d.before.s + 25)) failures.push(`runner did not move forward on his own: ${d.before.s} -> ${d.sailing.s}`);
+if (!(d.steered.lane === 1 && d.steered.lateral > 3)) failures.push(`D did not change lane right: ${JSON.stringify(d.steered)}`);
+if (d.steeredBack !== 0) failures.push(`A did not change lane back: ${d.steeredBack}`);
+if (!d.jumped.airborne || !(d.jumped.jumpY > 0.5)) failures.push(`Space jump failed: ${JSON.stringify(d.jumped)}`);
+if (d.slammed.airborne && d.slammed.jumpY > 0.5) failures.push(`S slam failed: ${JSON.stringify(d.slammed)}`);
+if (!d.boosted.boosting || !(d.boosted.speed > d.speedBeforeBoost + 3) || !(d.boosted.meter < 90)) failures.push(`hold Shift boost failed: ${JSON.stringify({ before: d.speedBeforeBoost, boosted: d.boosted })}`);
 if (d.viewBefore.mode !== 'third-person' || !d.viewBefore.sailVisible || !d.viewBefore.headVisible) failures.push(`not third person with sail/head visible: ${JSON.stringify(d.viewBefore)}`);
 if (!(d.viewBefore.distance > 10 && d.viewBefore.behind > 0.75)) failures.push(`chase camera not behind and zoomed out: ${JSON.stringify(d.viewBefore)}`);
 if (Math.abs(d.viewAfter.yaw - d.viewAfter.heading) > 0.6) failures.push(`mouse moved the camera off the boat heading: ${JSON.stringify(d.viewAfter)}`);
 if (d.raceHud.rivals !== 4) failures.push(`expected 4 AI rivals, got ${d.raceHud.rivals}`);
-if (!d.raceHud.lap.includes('Lap 1') || !/Gate \d+ \/ 4/.test(d.raceHud.gateCount)) failures.push(`race HUD wrong: ${JSON.stringify(d.raceHud)}`);
+if (!d.raceHud.lap.includes('Progress') || !d.raceHud.nextGate.includes('Finish') || !d.raceHud.gateCount.includes('no laps')) failures.push(`race HUD wrong: ${JSON.stringify(d.raceHud)}`);
 if (!d.raceHud.standings.includes('You') || !d.raceHud.standings.includes('Amber')) failures.push(`standings missing racers: ${d.raceHud.standings}`);
 if (d.hud.centerCoveredBy.length) failures.push(`HUD covers center: ${d.hud.centerCoveredBy.join(', ')}`);
 if (d.hud.outside.length) failures.push(`HUD outside viewport: ${d.hud.outside.join(', ')}`);

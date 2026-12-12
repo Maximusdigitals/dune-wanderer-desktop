@@ -655,6 +655,9 @@ const player = {
   dashT: 0,
   slowT: 0,
   crashCd: 0,
+  // Linear runner state: distance along the route, lane across it.
+  s: 10, lane: 0, lateral: 0, jumpY: 0, boosting: false,
+  boostMeter: 50, stumbleT: 0, invulnT: 0, shards: 0, defeats: 0,
 };
 // Hostile cactus spikes only; the catapult and its ammo are gone.
 const projectiles = [];
@@ -771,6 +774,10 @@ const audio = {
   boost(volume = 0.9) { this.play('boost', volume); },
   land(impact = 8) { this.play('land', clamp(0.35 + impact / 22, 0.35, 1), 0.92 + Math.random() * 0.14); },
   scratch() { this.play('scratch', 0.5); },
+  jump() { this.play('boost', 0.42, 1.55); },
+  collect(n = 0) { this.play('gate', 0.5, 1.25 + Math.min(n, 8) * 0.07); },
+  defeat() { this.play('thud', 0.95, 1.35); this.play('gate', 0.55, 1.5); },
+  stumble() { this.play('scratch', 0.75, 0.8); this.play('thud2', 0.7, 0.9); },
   stats() {
     return {
       loaded: [...this.loaded].sort(),
@@ -1245,24 +1252,28 @@ function formatTime(seconds) {
 function ordinal(n) {
   return n === 1 ? '1st' : n === 2 ? '2nd' : n === 3 ? '3rd' : `${n}th`;
 }
+
 function updateHud() {
-  setHudText('race-lap', `Lap ${Math.min(race.lap, RACE_LAPS)} / ${RACE_LAPS}`);
+  const pct = routeLength ? clamp(player.s / routeLength, 0, 1) : 0;
+  setHudText('race-lap', `Progress ${Math.round(pct * 100)}%`);
   setHudText('race-time', formatTime(race.raceTime));
-  setHudText('race-best', race.bestLap ? formatTime(race.bestLap) : '--:--.-');
+  setHudText('race-best', `${player.shards} shards · ${player.defeats} defeated`);
   setHudText('race-position', `${ordinal(race.position)} / ${racers.length + 1}`);
-  const gate = TRACK_GATES[race.gateIndex];
-  const dist = Math.round(Math.hypot(gate.x - player.pos.x, gate.z - player.pos.z));
-  setHudText('race-next-gate', `${gate.name} · ${dist} m`);
-  setHudText('race-gate-count', `Gate ${race.gateIndex + 1} / ${TRACK_GATES.length}`);
+  const remain = Math.max(0, Math.round(routeLength - 12 - player.s));
+  setHudText('race-next-gate', remain > 0 ? `Finish · ${remain} m` : 'Finish!');
+  setHudText('race-gate-count', `${currentTrack.name} · straight run, no laps`);
+  const meter = $('boost-meter-fill');
+  if (meter) meter.style.width = `${Math.round(player.boostMeter)}%`;
   const rows = [{ name: 'You', progress: playerProgress(), isPlayer: true, finished: race.finished }];
   for (const r of racers) rows.push({ name: r.name, progress: racerProgress(r), isPlayer: false, finished: r.finished });
   rows.sort((a, b) => b.progress - a.progress);
-  const sig = rows.map((row) => `${row.name}:${row.progress.toFixed(1)}:${row.finished ? 1 : 0}`).join('|');
+  const sig = rows.map((row) => `${row.name}:${row.progress.toFixed(0)}:${row.finished ? 1 : 0}`).join('|');
   if (sig !== race.standingsSig) {
     race.standingsSig = sig;
-    $('standings').innerHTML = rows.map((row, i) => `<div class="standing-row${row.isPlayer ? ' you' : ''}"><span>${i + 1}. ${row.name}</span><span>${row.finished ? 'FINISHED' : `Lap ${Math.min(row.progress / TRACK_GATES.length + 1, RACE_LAPS) | 0}`}</span></div>`).join('');
+    $('standings').innerHTML = rows.map((row, i) => `<div class="standing-row${row.isPlayer ? ' you' : ''}"><span>${i + 1}. ${row.name}</span><span>${row.finished ? 'FINISHED' : `${Math.round(clamp(row.progress / Math.max(1, routeLength), 0, 1) * 100)}%`}</span></div>`).join('');
   }
 }
+
 const compassMarks = [];
 function buildCompass() {
   const track = $('compass-track');
@@ -1282,7 +1293,7 @@ function buildCompass() {
 function updateCompass() {
   const forward = new THREE.Vector3(Math.sin(cameraYaw), 0, Math.cos(cameraYaw));
   const headingDeg = Math.atan2(forward.x, -forward.z) * 180 / Math.PI;
-  const gate = TRACK_GATES[race.gateIndex];
+  const gate = TRACK_GATES[TRACK_GATES.length - 1];
   for (const mark of compassMarks) {
     let bearing = mark.bearing;
     if (mark.objective) {
@@ -1310,24 +1321,21 @@ function drawMinimap() {
   ctx.strokeStyle = 'rgba(255,240,200,0.35)';
   for (const r of [55, 110, 165]) { ctx.beginPath(); ctx.arc(center, center, r * scale, 0, Math.PI * 2); ctx.stroke(); }
   const toMap = (x, z) => [center + x * scale, center + z * scale];
-  // The circuit, so the route reads at a glance.
+  // The linear route, start to finish, so it reads at a glance.
   ctx.strokeStyle = '#ffd166';
   ctx.lineWidth = 2.5;
   ctx.beginPath();
-  TRACK_GATES.forEach((gate, i) => {
-    const [x, y] = toMap(gate.x, gate.z);
+  routeSamples.forEach((sample, i) => {
+    const [x, y] = toMap(sample.x, sample.z);
     if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
   });
-  ctx.closePath();
   ctx.stroke();
-  for (let i = 0; i < TRACK_GATES.length; i++) {
-    const gate = TRACK_GATES[i];
+  TRACK_GATES.forEach((gate, i) => {
     const [x, y] = toMap(gate.x, gate.z);
-    const isNext = i === race.gateIndex;
-    const pulse = isNext ? 6 + Math.sin(state.time * 5) * 2 : 3.5;
-    ctx.fillStyle = i === 0 ? '#ffffff' : isNext ? '#ffd166' : '#8ee8ff';
-    ctx.beginPath(); ctx.arc(x, y, pulse, 0, Math.PI * 2); ctx.fill();
-  }
+    const isFinish = i === TRACK_GATES.length - 1;
+    ctx.fillStyle = i === 0 ? '#ffffff' : isFinish ? '#ffd166' : '#8ee8ff';
+    ctx.beginPath(); ctx.arc(x, y, isFinish ? 6 + Math.sin(state.time * 5) * 2 : 3.5, 0, Math.PI * 2); ctx.fill();
+  });
   for (const place of Object.values(PLACES)) {
     const [x, y] = toMap(place.x, place.z);
     ctx.fillStyle = place.color;
@@ -1357,147 +1365,112 @@ function drawMinimap() {
   ctx.fillText('N', center, 18);
 }
 let sprayAccumulator = 0;
+
+const LANES = [-3.6, 0, 3.6];
+function laneChange(dir) {
+  if (state.mode !== 'playing' || race.phase !== 'racing') return false;
+  const next = clamp(player.lane + dir, -1, 1);
+  if (next === player.lane) return false;
+  player.lane = next;
+  spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 0.4, 0)), 10, 0xffe2a8, 3, 0.45, -4);
+  return true;
+}
+function playerJump() {
+  if (state.mode !== 'playing' || race.phase !== 'racing' || player.airborne) return false;
+  player.airborne = true;
+  player.airTime = 0;
+  player.vy = 10.8;
+  audio.jump();
+  spawnParticles(player.pos.clone(), 16, 0xffe2a8, 3.5, 0.5, -3);
+  return true;
+}
+function playerSlam() {
+  if (state.mode !== 'playing' || race.phase !== 'racing' || !player.airborne) return false;
+  player.vy = Math.min(player.vy, -17);
+  return true;
+}
 function updatePlayer(dt) {
   player.dashCd = Math.max(0, player.dashCd - dt);
   player.dashT = Math.max(0, player.dashT - dt);
   player.slowT = Math.max(0, player.slowT - dt);
   player.crashCd = Math.max(0, player.crashCd - dt);
+  player.stumbleT = Math.max(0, player.stumbleT - dt);
+  player.invulnT = Math.max(0, player.invulnT - dt);
 
-  let steerInput = ((keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0) + (keys.has('KeyD') || keys.has('ArrowRight') ? -1 : 0)) * steerSensitivity;
-  let throttleInput = keys.has('KeyW') || keys.has('ArrowUp');
-  let brakeInput = keys.has('KeyS') || keys.has('ArrowDown');
-  // Countdown locks the boat: no throttle, no steering, brake held.
-  if (race.phase === 'countdown') { steerInput = 0; throttleInput = false; brakeInput = true; }
-  player.steer = lerp(player.steer, steerInput, 1 - Math.pow(0.000001, dt));
-  const turnRate = (player.airborne ? 0.62 : 0.92 + clamp(Math.abs(player.speed) / 18, 0, 1) * 0.72) * player.handlingMul;
-  player.heading += player.steer * turnRate * dt * (player.speed < -0.5 ? -1 : 1);
-  const forward = new THREE.Vector3(Math.sin(player.heading), 0, Math.cos(player.heading));
-  const windDir = new THREE.Vector3(Math.sin(state.windAngle), 0, Math.cos(state.windAngle));
-  const windAlignment = forward.dot(windDir);
-  const aheadH = groundY(player.pos.x + forward.x * 4.2, player.pos.z + forward.z * 4.2);
-  const behindH = groundY(player.pos.x - forward.x * 4.2, player.pos.z - forward.z * 4.2);
-  const slope = (aheadH - behindH) / 8.4;
-  let accel = 0;
-  if (!player.airborne) {
-    // Clear desktop sailing model: hold W to reach sail speed, release to coast,
-    // hold S to brake. Wind and slope only nudge the result, they do not take over.
-    const cruiseSpeed = Math.max(0, windAlignment) * (3.5 + state.gust * 2.5) * player.sailMul;
-    const targetSpeed = race.phase === 'countdown' ? 0 : brakeInput ? (player.speed > 0.6 ? 0 : -3.2) : throttleInput ? (24 + (player.inGustZone ? 6 : 0)) * player.sailMul : cruiseSpeed;
-    const response = brakeInput ? 3.4 : throttleInput ? 1.55 : 0.55;
-    accel += clamp((targetSpeed - player.speed) * response, brakeInput ? -19 : -7, throttleInput ? 11.5 : 5);
-    accel += clamp(-slope * 6.5, -3.6, 3.6);
-    accel += windAlignment * state.gust * 0.8;
-    if (player.dashT > 0) accel += 24 * player.sailMul;
+  let boostHeld = keys.has('ShiftLeft') || keys.has('ShiftRight') || keys.has('KeyW') || keys.has('ArrowUp');
+  const racing = race.phase === 'racing';
+  player.boosting = racing && boostHeld && player.boostMeter > 0.5;
+  if (player.boosting) {
+    player.boostMeter = Math.max(0, player.boostMeter - dt * 24);
+    if (Math.random() < dt * 22) {
+      const f = new THREE.Vector3(Math.sin(player.heading), 0, Math.cos(player.heading));
+      spawnParticles(player.pos.clone().addScaledVector(f, -2).add(new THREE.Vector3(0, 0.8, 0)), 3, 0x8ee8ff, 5, 0.5, -1);
+    }
   } else {
-    accel += Math.max(0, windAlignment) * 0.8;
-    accel -= player.speed * 0.014;
-  }
-  player.speed = clamp(player.speed + accel * dt, -4.5, 30 * player.sailMul);
-  if (!throttleInput && !brakeInput && Math.abs(player.speed) < 0.18 && Math.abs(slope) < 0.08) player.speed = 0;
-
-  const prevGround = groundY(player.pos.x, player.pos.z) + 0.12;
-  player.pos.addScaledVector(forward, player.speed * dt);
-  const radius = Math.hypot(player.pos.x, player.pos.z);
-  if (radius > WORLD_RADIUS) {
-    const inward = player.pos.clone().setY(0).normalize().multiplyScalar(-1);
-    player.pos.x = player.pos.x / radius * WORLD_RADIUS;
-    player.pos.z = player.pos.z / radius * WORLD_RADIUS;
-    player.heading = angleLerp(player.heading, Math.atan2(inward.x, inward.z), 0.55);
-    player.speed *= 0.72;
-    if (state.time % 4 < dt) showToast('The rim dunes push you back into the crossing.', 2.4);
+    player.boostMeter = Math.min(100, player.boostMeter + dt * 2.2);
   }
 
-  if (!player.airborne && player.pos.y < groundY(player.pos.x, player.pos.z) + 2.1) {
-    for (const collider of colliders) {
-      const dx = player.pos.x - collider.x;
-      const dz = player.pos.z - collider.z;
-      const dist = Math.hypot(dx, dz);
-      const minDist = collider.r + 0.78;
-      if (dist > 0.001 && dist < minDist) {
-        player.pos.x = collider.x + dx / dist * minDist;
-        player.pos.z = collider.z + dz / dist * minDist;
-        if (Math.abs(player.speed) > 9 && player.crashCd <= 0) {
-          slowPlayer(0.62, new THREE.Vector3(collider.x, player.pos.y, collider.z), 0.25);
-          showToast(`You clipped a ${collider.label}.`, 2.2);
-          player.crashCd = 1;
-        }
-        // Slide around the obstacle instead of pinning against it: deflect
-        // the heading toward the surface tangent so the boat glances off,
-        // with a speed cost that scales with how head-on the hit was.
-        // (The old per-frame speed crush pinned the boat at ~0.7 m/s
-        // against any rock it drove straight into.)
-        const nx = dx / dist;
-        const nz = dz / dist;
-        const headOn = -(forward.x * nx + forward.z * nz);
-        if (headOn > 0) {
-          const tx = -nz;
-          const tz = nx;
-          const sign = tx * forward.x + tz * forward.z >= 0 ? 1 : -1;
-          const tangentHeading = Math.atan2(tx * sign, tz * sign);
-          player.heading = angleLerp(player.heading, tangentHeading, clamp(headOn, 0, 1) * 0.5);
-          player.speed *= 1 - 0.45 * clamp(headOn, 0, 1);
-        }
-        spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 0.5, 0)), 24, 0xe8c48a, 4.5, 0.6, -5);
-      }
-    }
+  // Auto-forward: speed builds on its own and rises gently through the
+  // level. Boost raises the target hard; a stumble drops it briefly.
+  const cruise = currentTrack.baseSpeed + clamp(player.s / Math.max(1, routeLength), 0, 1) * 5;
+  let target = 0;
+  if (racing) {
+    target = cruise + (player.boosting ? 11 : 0) + (player.inGustZone ? 5 : 0);
+    if (player.stumbleT > 0) target = Math.min(target, cruise * 0.42);
   }
+  const response = player.boosting ? 2.6 : target > player.speed ? 1.15 : 3.2;
+  player.speed += clamp((target - player.speed) * response, -26, 15) * dt;
+  if (!racing) player.speed = Math.max(0, player.speed - dt * 20);
+  player.s = clamp(player.s + player.speed * dt, 0, routeLength);
 
-  const ground = groundY(player.pos.x, player.pos.z) + 0.12;
-  if (!player.airborne) {
-    const groundVel = dt > 0 ? (ground - prevGround) / dt : 0;
-    if (player.speed > 13 && groundVel < -7.2) {
-      player.airborne = true;
-      player.airTime = 0;
-      player.vy = clamp(groundVel * 0.28 + 3.4, 1.2, 7.5);
-      showToast('<strong>Airborne.</strong> Land clean to keep your speed.', 1.8);
-      spawnParticles(player.pos.clone(), 28, 0xffe2a8, 4, 0.65, -3);
-    } else {
-      player.pos.y = ground;
-      player.vy = groundVel;
-    }
-  }
+  // Lane movement: fast, smooth, readable tilt. No holding to steer.
+  const targetLateral = LANES[player.lane + 1];
+  const prevLateral = player.lateral;
+  player.lateral = lerp(player.lateral, targetLateral, 1 - Math.pow(0.0000001, dt * (0.55 + steerSensitivity * 0.6)));
+  const lateralVel = dt > 0 ? (player.lateral - prevLateral) / dt : 0;
+  player.steer = clamp(-lateralVel / 9, -1.2, 1.2);
+
+  // Jump and ramp airtime.
   if (player.airborne) {
     player.airTime += dt;
-    player.vy -= 24 * dt;
-    player.pos.y += player.vy * dt;
-    if (player.pos.y <= ground) {
+    player.vy -= 26 * dt;
+    player.jumpY += player.vy * dt;
+    if (player.jumpY <= 0) {
       const impact = -player.vy;
-      player.pos.y = ground;
+      player.jumpY = 0;
       player.airborne = false;
-      spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 0.25, 0)), clamp(impact * 3, 18, 58), 0xe8c48a, clamp(impact * 0.55, 3, 8), 0.75, -5, 0.55);
-      state.shake = Math.max(state.shake, clamp(impact * 0.018, 0.08, 0.34));
-      audio.land(impact);
-      if (impact > 15) slowPlayer(0.8);
-      if (impact > 11) player.speed *= 0.82;
-      else if (player.airTime > 0.55) {
-        showToast('<strong>Clean landing.</strong> Speed kept.', 1.7);
-      }
       player.vy = 0;
+      spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 0.25, 0)), clamp(impact * 2.4, 14, 46), 0xe8c48a, clamp(impact * 0.45, 3, 7), 0.7, -5, 0.55);
+      state.shake = Math.max(state.shake, clamp(impact * 0.014, 0.05, 0.26));
+      audio.land(impact);
       player.airTime = 0;
     }
   }
 
-  if (!player.airborne && Math.abs(player.speed) > 4) {
-    sprayAccumulator += dt * Math.abs(player.speed) * 1.35;
+  const sample = sampleRoute(player.s);
+  const ground = groundY(sample.x + sample.px * player.lateral, sample.z + sample.pz * player.lateral) + 0.12;
+  player.pos.set(sample.x + sample.px * player.lateral, ground + player.jumpY, sample.z + sample.pz * player.lateral);
+  player.heading = sample.heading + clamp(lateralVel * 0.028, -0.42, 0.42);
+
+  if (!player.airborne && player.speed > 4) {
+    sprayAccumulator += dt * player.speed * 1.2;
     while (sprayAccumulator > 1) {
       sprayAccumulator -= 1;
-      const back = player.pos.clone().addScaledVector(forward, -2.05);
-      back.y = groundY(back.x, back.z) + 0.28;
-      spawnParticles(back, 2, 0xf0c47c, 2.2 + Math.abs(player.speed) * 0.08, 0.58, -4.5, 0.42);
+      const back = player.pos.clone().add(new THREE.Vector3(-Math.sin(player.heading) * 2.05, 0.16, -Math.cos(player.heading) * 2.05));
+      spawnParticles(back, 2, 0xf0c47c, 2 + player.speed * 0.07, 0.55, -4.5, 0.42);
     }
   }
 
   player.root.position.copy(player.pos);
   player.root.rotation.y = player.heading;
-  const terrainPitch = player.airborne ? clamp(-player.vy * 0.018, -0.28, 0.34) : clamp(Math.atan(slope) * 0.72, -0.42, 0.42);
-  player.tilt.rotation.z = lerp(player.tilt.rotation.z, -player.steer * clamp(Math.abs(player.speed) / 18, 0.25, 1) * 0.52, 1 - Math.pow(0.0005, dt));
-  player.tilt.rotation.x = lerp(player.tilt.rotation.x, terrainPitch, 1 - Math.pow(0.001, dt));
+  const ahead = sampleRoute(Math.min(routeLength, player.s + 6));
+  const slopePitch = clamp(Math.atan2(groundY(ahead.x, ahead.z) - ground, 6) * 0.6, -0.35, 0.35);
+  player.tilt.rotation.z = lerp(player.tilt.rotation.z, clamp(lateralVel * 0.055, -0.55, 0.55), 1 - Math.pow(0.0005, dt));
+  player.tilt.rotation.x = lerp(player.tilt.rotation.x, player.airborne ? clamp(-player.vy * 0.016, -0.3, 0.3) : slopePitch, 1 - Math.pow(0.001, dt));
   player.sail.rotation.y = Math.sin(state.time * (3.2 + state.gust * 3)) * (0.045 + state.gust * 0.05);
   player.sail.scale.x = 1 + Math.sin(state.time * 5.1) * 0.025;
   player.scarf.rotation.x = 0.55 + Math.sin(state.time * 6.2) * 0.16 + clamp(player.speed * 0.012, 0, 0.3);
   player.scarf.rotation.y = Math.sin(state.time * 4.4) * 0.22;
-  // Rope-pull steering: the arms pull in opposite directions when the
-  // board turns, so steering reads as hauling on the sail ropes.
   player.armL.rotation.x = -0.55 + Math.sin(state.time * 2.2) * 0.08 - player.steer * 0.35;
   player.armR.rotation.x = -0.78 + Math.cos(state.time * 2.1) * 0.07 + player.steer * 0.35;
   player.armL.rotation.z = 0.38 - player.steer * 0.3;
@@ -1505,27 +1478,19 @@ function updatePlayer(dt) {
   player.legL.rotation.x = -0.28 + player.steer * 0.16;
   player.legR.rotation.x = 0.34 - player.steer * 0.16;
 
-  // THIRD-PERSON CHASE CAMERA. Behind and above the character and the
-  // sail, zoomed out, looking ahead down the track. The sail and head
-  // stay visible; the camera is far enough back and high enough that
-  // the sail sits low in the frame and never blocks the gates ahead.
-  // The chase heading lags the boat heading a little, so turns read as
-  // the board tilting and swinging across the frame.
+  // Third-person chase camera behind character and sail, zoomed out,
+  // looking ahead down the straight so obstacles read early.
   player.sail.visible = true;
   for (const m of player.headMeshes || []) m.visible = true;
-  if (!chaseSnapped) {
-    chaseHeading = player.heading;
-    chaseSnapped = true;
-  }
-  chaseHeading = angleLerp(chaseHeading, player.heading, 1 - Math.pow(0.08, dt));
+  if (!chaseSnapped) { chaseHeading = sample.heading; chaseSnapped = true; }
+  chaseHeading = angleLerp(chaseHeading, sample.heading, 1 - Math.pow(0.02, dt));
   cameraYaw = chaseHeading;
   const chaseForward = new THREE.Vector3(Math.sin(chaseHeading), 0, Math.cos(chaseHeading));
   const portrait = camera.aspect < 1;
   const chaseDist = portrait ? 16.5 : 14.5;
   const chaseHeight = portrait ? 7.6 : 6.8;
   const desiredCam = player.pos.clone().addScaledVector(chaseForward, -chaseDist);
-  desiredCam.y = player.pos.y + chaseHeight;
-  // Never sink into a dune crest behind the boat.
+  desiredCam.y = player.pos.y - player.jumpY + chaseHeight;
   desiredCam.y = Math.max(desiredCam.y, groundY(desiredCam.x, desiredCam.z) + 2.4);
   if (chasePos.distanceTo(desiredCam) > 34) chasePos.copy(desiredCam);
   else chasePos.lerp(desiredCam, 1 - Math.pow(0.0015, dt));
@@ -1535,15 +1500,14 @@ function updatePlayer(dt) {
     camera.position.y += rand(-state.shake, state.shake) * 0.09;
     state.shake = Math.max(0, state.shake - dt * 1.8);
   }
-  const lookTarget = player.pos.clone().addScaledVector(chaseForward, 9);
-  lookTarget.y = player.pos.y + 1.7;
-  camera.lookAt(lookTarget);
+  const lookSample = sampleRoute(Math.min(routeLength, player.s + 16));
+  camera.lookAt(lookSample.x + lookSample.px * player.lateral * 0.55, player.pos.y - player.jumpY + 1.9, lookSample.z + lookSample.pz * player.lateral * 0.55);
 
   $('speed-value').textContent = Math.round(Math.abs(player.speed) * 3.6);
   const windNames = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
   const windDeg = (Math.atan2(Math.sin(state.windAngle), -Math.cos(state.windAngle)) * 180 / Math.PI + 360) % 360;
   $('wind-label').textContent = `Wind ${windNames[Math.round(windDeg / 45) % 8]} · ${state.gust > 0.62 ? 'gusting' : state.gust > 0.32 ? 'steady' : 'soft'}`;
-  $('air-label').textContent = player.airborne ? `Airborne ${player.airTime.toFixed(1)}s` : player.dashCd <= 0 ? 'Boost ready' : 'Boost recharging';
+  $('air-label').textContent = player.airborne ? `Airborne ${player.airTime.toFixed(1)}s` : player.boosting ? 'Boosting!' : player.boostMeter > 25 ? 'Boost ready: hold to boost' : 'Collect shards to boost';
 
   for (const place of Object.values(PLACES)) {
     if (!state.discovered.has(place.name) && Math.hypot(player.pos.x - place.x, player.pos.z - place.z) < place.r + 5) {
@@ -1618,7 +1582,7 @@ function updateBurrowers(dt) {
         enemy.state = 'chase';
         enemy.attackCd = 1.6;
         spawnParticles(enemy.pos.clone().add(new THREE.Vector3(0, 0.4, 0)), 30, 0xe8c48a, 5, 0.65, -5);
-        if (dist < 3.4) slowPlayer(0.55, enemy.pos, 1.0);
+        if (dist < 3.4) spawnParticles(enemy.pos.clone().add(new THREE.Vector3(0, 0.5, 0)), 18, 0xe8c48a, 4, 0.6, -5);
       }
     } else {
       enemy.pos.x += Math.sin(enemy.heading) * speed * dt;
@@ -1631,7 +1595,6 @@ function updateBurrowers(dt) {
         audio.roar();
       } else if (dist < 3.0 && enemy.attackCd <= 0) {
         enemy.attackCd = 1.7;
-        slowPlayer(0.55, enemy.pos, 0.85);
       }
     }
     enemy.group.rotation.y = enemy.heading;
@@ -1706,7 +1669,7 @@ function updateBirds(dt) {
       bird.group.rotation.y = Math.atan2(dir.x, dir.z);
       bird.group.rotation.x = 0.48;
       if (dist < 2.2 || bird.stateT > 1.65) {
-        if (bird.pos.distanceTo(player.pos.clone().add(new THREE.Vector3(0, 1.2, 0))) < 3.1) slowPlayer(0.6, bird.pos, 0.65);
+        
         bird.state = 'climb';
         bird.stateT = 0;
         bird.attackCd = 3.4;
@@ -1739,29 +1702,6 @@ function updateTornadoes(dt) {
       ring.position.x = Math.sin(state.time * 2.2 + i) * 0.22;
       ring.position.z = Math.cos(state.time * 1.9 + i) * 0.22;
     });
-    const toCenter = tornado.pos.clone().sub(player.pos).setY(0);
-    const dist = toCenter.length();
-    if (state.mode === 'playing' && dist < 20 && dist > 0.1) {
-      const inward = toCenter.clone().normalize();
-      const tangent = new THREE.Vector3(-inward.z, 0, inward.x);
-      const pull = (1 - dist / 20) * 15;
-      player.pos.addScaledVector(inward, pull * dt * 0.42);
-      player.pos.addScaledVector(tangent, pull * dt * 0.72);
-      player.heading += dt * (1 - dist / 20) * 1.15;
-      player.speed += dt * (1 - dist / 20) * 7;
-      if (Math.random() < dt * 20) spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 0.7, 0)), 5, 0xffe2a8, 4, 0.55, 1.5, 1);
-      if (dist < 4.6 && tornado.throwCd <= 0) {
-        tornado.throwCd = 4;
-        player.airborne = true;
-        player.airTime = 0;
-        player.vy = 13.5;
-        player.speed = Math.max(player.speed, 24);
-        player.heading += rand(-0.55, 0.55);
-        showToast('<strong>Tornado shortcut.</strong> Thrown clear across the dunes.', 2.4);
-        audio.roar();
-        spawnParticles(player.pos.clone(), 70, 0xffe2a8, 8, 0.9, 1.5, 1.2);
-      }
-    }
   }
 }
 function updateCacti(dt) {
@@ -1781,15 +1721,31 @@ function updateCacti(dt) {
 }
 // Boost: the old gust dash, now the race boost. Shift on desktop.
 // 2.15 s recharge, short burst of speed.
-function gustDash() {
-  if (state.mode !== 'playing' || race.phase !== 'racing' || player.dashCd > 0) return;
-  player.dashCd = 2.15;
-  player.dashT = 0.42;
-  player.speed = Math.max(player.speed + 9 * player.sailMul, 17 * player.sailMul);
-  spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 0.7, 0)), 42, 0xffe2a8, 6, 0.65, -2, 0.55);
-  audio.boost(0.95);
-  showToast('<strong>Boost!</strong>', 1.15);
+
+function stumblePlayer(label) {
+  if (state.mode !== 'playing' || race.phase !== 'racing' || player.invulnT > 0) return false;
+  player.invulnT = 1.0;
+  player.stumbleT = 0.95;
+  player.speed *= 0.45;
+  state.shake = Math.max(state.shake, 0.32);
+  $('damage-flash').style.opacity = '1';
+  setTimeout(() => { $('damage-flash').style.opacity = '0'; }, 120);
+  spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 1.1, 0)), 22, 0xff8c5d, 4.2, 0.6, -4);
+  audio.stumble();
+  if (label) showToast(label, 1.9);
+  return true;
 }
+// Instant boost burst, used by boost pads and debug hooks. Held boost
+// is the main control and drains the boost meter.
+function gustDash() {
+  if (state.mode !== 'playing' || race.phase !== 'racing') return;
+  player.boostMeter = Math.min(100, player.boostMeter + 35);
+  player.speed = Math.min(player.speed + 7, 38);
+  player.dashT = 0.5;
+  spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 0.7, 0)), 36, 0x8ee8ff, 6, 0.6, -2, 0.55);
+  audio.boost(0.85);
+}
+
 function startGame(options = {}) {
   audio.init();
   resetRace();
@@ -1810,8 +1766,8 @@ function startGame(options = {}) {
   $('finish-screen').classList.add('hidden');
   $('hud').classList.remove('hidden');
   $('countdown').classList.remove('hidden');
-  showToast('<strong>Hold W to sail.</strong> A/D steer, S brake, Shift boost. Follow the gold gates.', 5);
-  showLocation('Wanderer Camp');
+  showToast('<strong>You run on your own.</strong> A/D change lane, Space jump, hold Shift or W to boost.', 5);
+  showLocation(currentTrack.name);
   state.discovered.add('Wanderer Camp');
   updateHud();
 }
@@ -1863,7 +1819,7 @@ function renderHomeProgress() {
   el.textContent = unlockedLevel === 0
     ? 'New here? Single Player starts with the tutorial.'
     : unlockedLevel >= LEVELS.length - 1
-      ? 'All levels unlocked. The Storm Grand Prix awaits.'
+      ? 'All levels unlocked. The Storm Final awaits.'
       : `Progress saved: ${LEVELS[unlockedLevel].name} unlocked.`;
   const single = $('open-single');
   if (single) single.textContent = unlockedLevel === 0 ? 'Single Player · Start tutorial' : 'Single Player';
@@ -1882,7 +1838,7 @@ function renderLevels() {
     return `<button class="level-card${lvl.id === currentTrack.id ? ' selected' : ''}${unlocked ? '' : ' locked'}${i === 0 && unlockedLevel === 0 ? ' tutorial-next' : ''}" type="button" data-level="${lvl.id}" data-locked="${unlocked ? '0' : '1'}" aria-pressed="${lvl.id === currentTrack.id ? 'true' : 'false'}" ${unlocked ? '' : 'aria-disabled="true"'}>
       <span class="level-state">${stateText}</span>
       <strong>${label}</strong>
-      <span>${lvl.terrain} · ${lvl.difficulty} · ${lvl.gates.length} gates · ${lvl.laps} lap${lvl.laps > 1 ? 's' : ''}</span>
+      <span>${lvl.terrain} · ${lvl.difficulty} · straight run, no laps</span>
       <span>${lvl.blurb}</span>
     </button>`;
   }).join('');
@@ -1914,7 +1870,10 @@ window.addEventListener('keydown', (event) => {
   }
   if (event.code === 'KeyR' && (state.mode === 'finished' || state.mode === 'paused')) restartGame();
   if (state.mode !== 'playing') return;
-  if (event.code === 'ShiftLeft' || event.code === 'ShiftRight') gustDash();
+  if (event.code === 'KeyA' || event.code === 'ArrowLeft') laneChange(-1);
+  if (event.code === 'KeyD' || event.code === 'ArrowRight') laneChange(1);
+  if (event.code === 'Space') playerJump();
+  if (event.code === 'KeyS' || event.code === 'ArrowDown') playerSlam();
   if (event.code === 'KeyM') {
     state.muted = !state.muted;
     if (audio.master) audio.master.gain.value = state.muted ? 0 : 0.9;
@@ -1952,7 +1911,7 @@ window.addEventListener('orientationchange', () => setTimeout(resizeRenderer, 80
 window.visualViewport?.addEventListener('resize', resizeRenderer);
 
 function updateObjectiveMarker() {
-  const gate = TRACK_GATES[race.gateIndex];
+  const gate = TRACK_GATES[TRACK_GATES.length - 1];
   if (state.mode === 'start' || race.phase === 'finished') {
     objectiveMarker.visible = false;
     return;
@@ -2063,198 +2022,44 @@ function pruneSmallShadows() {
 // the race (any rank); that unlocks the next level. Progress is saved
 // on the device. The home screen does not list levels: they live in
 // the Single Player zone, locked levels shown locked.
+// Linear runner levels: each is one forward route from start to finish
+// through the landmarks, mostly straight with gentle bends. No laps,
+// no circuits. Finishing unlocks the next level.
 const LEVELS = [
-  {
-    id: 'tutorial-camp-run', level: 0, name: 'Tutorial: Camp Run', difficulty: 'Tutorial', terrain: 'Camp flats',
-    laps: 1, gateRadius: 14, aiScale: 0.72, obstacleDensity: 0.2, obstacleStyle: 'sparse',
-    blurb: 'Learn the ropes: follow the gold gates, hit a boost pad, finish the lap.',
-    gates: [
-      { name: 'Start / Finish', x: 0, z: 72 },
-      { name: 'Bone Field', x: -38, z: 38 },
-      { name: 'Broken Crown Ruins', x: 4, z: -8 },
-      { name: 'Old Watchtower', x: 48, z: 34 },
-    ],
-    gustZones: [{ x: -38, z: 38, r: 16, name: 'Bone Field tailwind' }],
-  },
-  {
-    id: 'oasis-loop', level: 1, name: 'Oasis Loop', difficulty: 'Easy', terrain: 'Oasis water run',
-    laps: 2, gateRadius: 12, aiScale: 0.86, obstacleDensity: 0.45, obstacleStyle: 'ramps',
-    blurb: 'Wide gates around Sun and Mirage Oasis, water on both sides of the run.',
-    gates: [
-      { name: 'Start / Finish', x: 0, z: 72 },
-      { name: 'Bone Field', x: -38, z: 38 },
-      { name: 'Sun Oasis', x: -58, z: -18 },
-      { name: 'Broken Crown Ruins', x: 4, z: -8 },
-      { name: 'Mirage Oasis', x: 58, z: -42 },
-      { name: 'Old Watchtower', x: 48, z: 34 },
-    ],
-    gustZones: [
-      { x: -58, z: -18, r: 16, name: 'Sun Oasis tailwind' },
-      { x: 58, z: -42, r: 16, name: 'Mirage Oasis tailwind' },
-    ],
-  },
-  {
-    id: 'bone-field-slalom', level: 2, name: 'Bone Field Slalom', difficulty: 'Easy+', terrain: 'Bone field slalom',
-    laps: 2, gateRadius: 11, aiScale: 0.9, obstacleDensity: 0.65, obstacleStyle: 'slalom',
-    blurb: 'Weave the giant ribs and rock slaloms around the Bone Field.',
-    gates: [
-      { name: 'Start / Finish', x: -38, z: 38 },
-      { name: 'Wanderer Camp', x: 20, z: 72 },
-      { name: 'Old Watchtower', x: 48, z: 34 },
-      { name: 'Broken Crown Ruins', x: 4, z: -8 },
-      { name: 'Sun Oasis', x: -58, z: -18 },
-    ],
-    gustZones: [{ x: 20, z: 72, r: 15, name: 'Camp tailwind' }],
-  },
-  {
-    id: 'ruins-tight-turns', level: 3, name: 'Ruins Tight Turns', difficulty: 'Medium', terrain: 'Ruins tight turns',
-    laps: 2, gateRadius: 9.5, aiScale: 0.94, obstacleDensity: 0.8, obstacleStyle: 'posts',
-    blurb: 'Thread narrow posts between broken columns. Brake early, turn hard.',
-    gates: [
-      { name: 'Start / Finish', x: 4, z: -8 },
-      { name: 'Mirage Oasis', x: 58, z: -42 },
-      { name: 'Old Watchtower', x: 48, z: 34 },
-      { name: 'Wanderer Camp', x: 20, z: 72 },
-      { name: 'Bone Field', x: -38, z: 38 },
-      { name: 'Sun Oasis', x: -58, z: -18 },
-    ],
-    gustZones: [{ x: 58, z: -42, r: 15, name: 'Mirage Oasis tailwind' }],
-  },
-  {
-    id: 'cave-mouth-run', level: 4, name: 'Cave Mouth Run', difficulty: 'Medium+', terrain: 'Cave run',
-    laps: 2, gateRadius: 10, aiScale: 0.98, obstacleDensity: 0.8, obstacleStyle: 'posts',
-    blurb: 'Race gate to gate through the mouths of Salt, Hollow and Whisper caves.',
-    gates: [
-      { name: 'Start / Finish', x: 58, z: -42 },
-      { name: 'Salt Cave', x: 138, z: -108 },
-      { name: 'Hollow Cave', x: 16, z: -164 },
-      { name: 'Whisper Cave', x: -118, z: -102 },
-      { name: 'Palm Oasis', x: -132, z: -38 },
-      { name: 'Sun Oasis', x: -58, z: -18 },
-      { name: 'Broken Crown Ruins', x: 4, z: -8 },
-    ],
-    gustZones: [
-      { x: 16, z: -164, r: 15, name: 'Hollow Cave tailwind' },
-      { x: -132, z: -38, r: 15, name: 'Palm Oasis tailwind' },
-    ],
-  },
-  {
-    id: 'glass-dunes-sprint', level: 5, name: 'Glass Dunes Sprint', difficulty: 'Fast', terrain: 'Glass dunes straights',
-    laps: 2, gateRadius: 10.5, aiScale: 1.0, obstacleDensity: 0.55, obstacleStyle: 'boost',
-    blurb: 'Long fast straights over the glass dunes. Boost pads and ramps everywhere.',
-    gates: [
-      { name: 'Start / Finish', x: -142, z: 66 },
-      { name: 'Traveler Camp', x: -104, z: 122 },
-      { name: 'South Flats', x: 10, z: 150 },
-      { name: 'Wanderer Camp', x: 20, z: 72 },
-      { name: 'Bone Field', x: -38, z: 38 },
-      { name: 'Palm Oasis', x: -132, z: -38 },
-    ],
-    gustZones: [
-      { x: -142, z: 66, r: 17, name: 'Glass Dunes tailwind' },
-      { x: 10, z: 150, r: 16, name: 'South Flats tailwind' },
-    ],
-  },
-  {
-    id: 'watchtower-spiral', level: 6, name: 'Watchtower Spiral', difficulty: 'Technical', terrain: 'Loop around the tower',
-    laps: 3, gateRadius: 9, aiScale: 1.02, obstacleDensity: 0.85, obstacleStyle: 'slalom',
-    blurb: 'Loop right around the Old Watchtower, tightening in then swinging wide.',
-    gates: [
-      { name: 'Start / Finish', x: 48, z: 96 },
-      { name: 'Tower East', x: 104, z: 62 },
-      { name: 'Tower South-East', x: 92, z: -12 },
-      { name: 'Tower South', x: 34, z: -28 },
-      { name: 'Tower West', x: -8, z: 30 },
-      { name: 'Wanderer Camp', x: 20, z: 72 },
-    ],
-    gustZones: [{ x: 48, z: 34, r: 18, name: 'Watchtower tailwind' }],
-  },
-  {
-    id: 'tornado-plain', level: 7, name: 'Tornado Plain', difficulty: 'Wild', terrain: 'Tornado plain',
-    laps: 3, gateRadius: 9, aiScale: 1.04, obstacleDensity: 0.95, obstacleStyle: 'mixed',
-    blurb: 'Cross the open plain where tornadoes roam. They can throw you clear or ruin your line.',
-    gates: [
-      { name: 'Start / Finish', x: 20, z: 72 },
-      { name: 'West Tornado Ground', x: -18, z: -42 },
-      { name: 'Mirage Oasis', x: 58, z: -42 },
-      { name: 'East Tornado Ground', x: 72, z: -70 },
-      { name: 'Salt Cave', x: 138, z: -108 },
-      { name: 'Ember Outpost', x: 132, z: 96 },
-      { name: 'Old Watchtower', x: 48, z: 34 },
-    ],
-    gustZones: [
-      { x: -18, z: -42, r: 16, name: 'Plain tailwind' },
-      { x: 132, z: 96, r: 15, name: 'Ember tailwind' },
-    ],
-  },
-  {
-    id: 'ridge-climb', level: 8, name: 'Ridge Climb', difficulty: 'Hard', terrain: 'Ridge climb and descent',
-    laps: 3, gateRadius: 8.5, aiScale: 1.06, obstacleDensity: 0.9, obstacleStyle: 'ramps',
-    blurb: 'Climb toward the rim dunes, crest the ridge, then dive back down to camp.',
-    gates: [
-      { name: 'Start / Finish', x: 10, z: 150 },
-      { name: 'Ember Outpost', x: 132, z: 96 },
-      { name: 'East Ridge', x: 168, z: 18 },
-      { name: 'Salt Cave', x: 138, z: -108 },
-      { name: 'Hollow Cave', x: 16, z: -164 },
-      { name: 'Whisper Cave', x: -118, z: -102 },
-      { name: 'Glass Dunes', x: -142, z: 66 },
-      { name: 'Traveler Camp', x: -104, z: 122 },
-    ],
-    gustZones: [
-      { x: 168, z: 18, r: 16, name: 'Ridge tailwind' },
-      { x: -142, z: 66, r: 16, name: 'Glass Dunes tailwind' },
-    ],
-  },
-  {
-    id: 'cave-and-crown', level: 9, name: 'Cave and Crown', difficulty: 'Hard+', terrain: 'Caves and ruins crown',
-    laps: 3, gateRadius: 8, aiScale: 1.09, obstacleDensity: 1.05, obstacleStyle: 'posts',
-    blurb: 'Every cave, the ruins crown, narrow posts and tight gates. No easy line.',
-    gates: [
-      { name: 'Start / Finish', x: 0, z: 72 },
-      { name: 'Old Watchtower', x: 48, z: 34 },
-      { name: 'Mirage Oasis', x: 58, z: -42 },
-      { name: 'Salt Cave', x: 138, z: -108 },
-      { name: 'Hollow Cave', x: 16, z: -164 },
-      { name: 'Whisper Cave', x: -118, z: -102 },
-      { name: 'Palm Oasis', x: -132, z: -38 },
-      { name: 'Sun Oasis', x: -58, z: -18 },
-      { name: 'Broken Crown Ruins', x: 4, z: -8 },
-      { name: 'Bone Field', x: -38, z: 38 },
-    ],
-    gustZones: [
-      { x: 16, z: -164, r: 15, name: 'Hollow Cave tailwind' },
-      { x: -132, z: -38, r: 15, name: 'Palm Oasis tailwind' },
-    ],
-  },
-  {
-    id: 'storm-grand-prix', level: 10, name: 'Storm Grand Prix', difficulty: 'Final', terrain: 'Full desert storm final',
-    laps: 3, gateRadius: 7.5, aiScale: 1.13, obstacleDensity: 1.25, obstacleStyle: 'mixed',
-    blurb: 'The grand final: the whole desert, 14 tight gates, dense obstacle courses.',
-    gates: [
-      { name: 'Start / Finish', x: 0, z: 72 },
-      { name: 'Bone Field', x: -38, z: 38 },
-      { name: 'Sun Oasis', x: -58, z: -18 },
-      { name: 'Palm Oasis', x: -132, z: -38 },
-      { name: 'Glass Dunes', x: -142, z: 66 },
-      { name: 'Traveler Camp', x: -104, z: 122 },
-      { name: 'South Flats', x: 10, z: 150 },
-      { name: 'Ember Outpost', x: 132, z: 96 },
-      { name: 'Old Watchtower', x: 48, z: 34 },
-      { name: 'Mirage Oasis', x: 58, z: -42 },
-      { name: 'Salt Cave', x: 138, z: -108 },
-      { name: 'Hollow Cave', x: 16, z: -164 },
-      { name: 'Whisper Cave', x: -118, z: -102 },
-      { name: 'Broken Crown Ruins', x: 4, z: -8 },
-    ],
-    gustZones: [
-      { x: -58, z: -18, r: 15, name: 'Sun Oasis tailwind' },
-      { x: -142, z: 66, r: 16, name: 'Glass Dunes tailwind' },
-      { x: 16, z: -164, r: 15, name: 'Hollow Cave tailwind' },
-    ],
-  },
+  { id: 'tutorial-camp-run', level: 0, name: 'Tutorial: Camp Run', terrain: 'Camp flats', difficulty: 'Tutorial', baseSpeed: 16.5, aiScale: 0.8, obstacleDensity: 0.45, enemyEvery: 105,
+    blurb: 'Learn the run: flick to change lane, flick up to jump, hold to boost.',
+    route: [[34,152],[12,112],[20,72],[-8,50],[-38,38],[-56,6],[-58,-18],[-34,-50]] },
+  { id: 'oasis-loop', level: 1, name: 'Oasis Run', terrain: 'Oasis water run', difficulty: 'Easy', baseSpeed: 17.5, aiScale: 0.86, obstacleDensity: 0.7, enemyEvery: 120,
+    blurb: 'Skim Sun Oasis, cross the flats and finish past Mirage Oasis.',
+    route: [[-104,122],[-72,86],[-38,38],[-58,-18],[-24,-46],[24,-50],[58,-42],[98,-64]] },
+  { id: 'bone-field-slalom', level: 2, name: 'Bone Field Dash', terrain: 'Bone field', difficulty: 'Easy', baseSpeed: 18, aiScale: 0.88, obstacleDensity: 0.95, enemyEvery: 110,
+    blurb: 'Weave the giant ribs and dive to Palm Oasis.',
+    route: [[86,128],[48,92],[8,66],[-38,38],[-70,20],[-104,44],[-128,2],[-132,-38]] },
+  { id: 'ruins-tight-turns', level: 3, name: 'Ruins Sprint', terrain: 'Ruins', difficulty: 'Medium', baseSpeed: 18.5, aiScale: 0.9, obstacleDensity: 1.0, enemyEvery: 100,
+    blurb: 'Thread the broken columns, then sprint east.',
+    route: [[-96,96],[-52,64],[-12,34],[4,-8],[34,-30],[58,-42],[92,-24],[132,10]] },
+  { id: 'cave-mouth-run', level: 4, name: 'Cave Mouth Run', terrain: 'Sand caves', difficulty: 'Medium', baseSpeed: 19, aiScale: 0.91, obstacleDensity: 1.05, enemyEvery: 95,
+    blurb: 'Salt, Hollow and Whisper cave mouths in one long run.',
+    route: [[150,40],[138,-108],[80,-128],[16,-164],[-52,-140],[-118,-102],[-150,-60]] },
+  { id: 'glass-dunes-sprint', level: 5, name: 'Glass Dunes Sprint', terrain: 'Glass dunes', difficulty: 'Medium', baseSpeed: 20, aiScale: 0.92, obstacleDensity: 1.0, enemyEvery: 90,
+    blurb: 'Fast straights, big ramps, shard lines over the glass.',
+    route: [[-168,118],[-142,66],[-108,86],[-70,52],[-38,38],[-58,-18],[-30,-64]] },
+  { id: 'watchtower-spiral', level: 6, name: 'Watchtower Run', terrain: 'Watchtower', difficulty: 'Hard', baseSpeed: 20.5, aiScale: 0.94, obstacleDensity: 1.15, enemyEvery: 85,
+    blurb: 'Past the tower, through the outskirts, down to Mirage.',
+    route: [[-70,140],[-20,108],[20,72],[48,34],[78,58],[96,20],[70,-30],[58,-42],[96,-80]] },
+  { id: 'tornado-plain', level: 7, name: 'Tornado Plain', terrain: 'Tornado plain', difficulty: 'Hard', baseSpeed: 21, aiScale: 0.95, obstacleDensity: 1.1, enemyEvery: 80,
+    blurb: 'Cross the plain where tornadoes cut the track.',
+    route: [[-150,-20],[-104,30],[-52,66],[0,88],[52,70],[96,96],[132,96],[160,52]] },
+  { id: 'ridge-climb', level: 8, name: 'Ridge Descent', terrain: 'East ridge', difficulty: 'Hard', baseSpeed: 21.5, aiScale: 0.96, obstacleDensity: 1.2, enemyEvery: 75,
+    blurb: 'Down from Ember Outpost, over the ridge, home to Sun Oasis.',
+    route: [[160,140],[132,96],[96,60],[48,34],[20,72],[-8,40],[-38,38],[-70,0],[-58,-18]] },
+  { id: 'cave-and-crown', level: 9, name: 'Cave and Crown', terrain: 'Caves and ruins', difficulty: 'Expert', baseSpeed: 22.5, aiScale: 0.98, obstacleDensity: 1.35, enemyEvery: 68,
+    blurb: 'Every cave mouth, then the ruins crown.',
+    route: [[-150,-60],[-118,-102],[-60,-128],[16,-164],[70,-132],[138,-108],[110,-52],[58,-42],[4,-8],[40,30]] },
+  { id: 'storm-grand-prix', level: 10, name: 'Storm Final', terrain: 'Full desert', difficulty: 'Expert', baseSpeed: 23.5, aiScale: 1.0, obstacleDensity: 1.5, enemyEvery: 60,
+    blurb: 'The whole desert in one run. Everything you have learned.',
+    route: [[-168,118],[-142,66],[-104,122],[-38,38],[20,72],[48,34],[96,20],[58,-42],[4,-8],[-58,-18],[-118,-102],[-60,-150],[16,-164]] },
 ];
-// Older wiring (lobby, multiplayer) calls these tracks; they are levels.
 const TRACKS = LEVELS;
 const PROGRESS_KEY = 'dune-wanderer-unlocked-level';
 let unlockedLevel = 0; // index into LEVELS; 0 = tutorial only
@@ -2272,28 +2077,23 @@ function isLevelUnlocked(index) {
   return index <= unlockedLevel;
 }
 let currentTrack = TRACKS[0];
-let TRACK_GATES = currentTrack.gates;
-let RACE_LAPS = currentTrack.laps;
-let GATE_RADIUS = currentTrack.gateRadius;
-let GUST_ZONES = currentTrack.gustZones;
+let TRACK_GATES = currentTrack.route.map(([x, z]) => ({ x, z }));
+let GUST_ZONES = [];
+let routeSamples = [];
+let routeLength = 0;
+let trackVisualStats = null;
 let trackObstacles = [];
 let trackGroup = null;
 const race = {
   phase: 'lobby', // lobby | countdown | racing | finished
   countdownT: 0,
   raceTime: 0,
-  lap: 1,
-  gateIndex: 1, // next gate; gate 0 (Start/Finish) ends each lap
-  lapStart: 0,
-  lapTimes: [],
-  bestLap: null,
   position: 1,
-  wrongWay: false,
-  wrongWayT: 0,
   finished: false,
   finishTime: null,
   results: [],
   standingsSig: '',
+  hintIndex: 0,
 };
 const RIVAL_DEFS = [
   { name: 'Amber', sail: 0xff8c42, robe: 0xb84a39, css: '#ff8c42', baseSpeed: 20.5 },
@@ -2306,19 +2106,9 @@ let multiplayer = null;
 let gustZoneActive = null;
 
 // Racing has no health: hazards cost speed, never a life.
+
 function slowPlayer(factor, sourcePos = null, knock = 0) {
-  if (state.mode !== 'playing' || race.phase !== 'racing' || player.slowT > 0) return;
-  player.slowT = 0.9;
-  player.speed *= factor;
-  state.shake = Math.max(state.shake, 0.3);
-  $('damage-flash').style.opacity = '1';
-  setTimeout(() => { $('damage-flash').style.opacity = '0'; }, 120);
-  spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 1.2, 0)), 14, 0xff5d5d, 3.4, 0.5, -4);
-  if (sourcePos && knock) {
-    const dir = player.pos.clone().sub(sourcePos).setY(0).normalize();
-    player.pos.addScaledVector(dir, knock);
-  }
-  audio.hurt();
+  return stumblePlayer(null);
 }
 
 function makeRacerMesh(sailColor, robeColor) {
@@ -2350,314 +2140,224 @@ function disposeGroup(group) {
 // alternating rock/cactus slalom, launch ramps, boost pads and narrow
 // post pairs. Deterministic per track so every racer sees the same
 // course. Hazards slow or push, never kill.
+
+function buildRoute() {
+  const points = currentTrack.route.map(([x, z]) => new THREE.Vector3(x, 0, z));
+  const curve = new THREE.CatmullRomCurve3(points, false, 'catmullrom', 0.08);
+  routeLength = curve.getLength();
+  const count = Math.max(24, Math.round(routeLength / 2));
+  const spaced = curve.getSpacedPoints(count);
+  routeSamples = spaced.map((pt, i) => {
+    const prev = spaced[Math.max(0, i - 1)], next = spaced[Math.min(count, i + 1)];
+    const dx = next.x - prev.x, dz = next.z - prev.z;
+    const len = Math.hypot(dx, dz) || 1;
+    return { x: pt.x, z: pt.z, tx: dx / len, tz: dz / len, px: -dz / len, pz: dx / len, heading: Math.atan2(dx, dz), s: (i / count) * routeLength };
+  });
+  TRACK_GATES = currentTrack.route.map(([x, z]) => ({ x, z }));
+  return routeLength;
+}
+function sampleRoute(sDist) {
+  const clamped = clamp(sDist, 0, routeLength);
+  const f = routeSamples.length > 1 ? (clamped / routeLength) * (routeSamples.length - 1) : 0;
+  const i = Math.min(routeSamples.length - 2, Math.floor(f));
+  const a = routeSamples[Math.max(0, i)], b = routeSamples[Math.max(0, i) + 1] || a;
+  const t = f - i;
+  return {
+    x: lerp(a.x, b.x, t), z: lerp(a.z, b.z, t),
+    tx: lerp(a.tx, b.tx, t), tz: lerp(a.tz, b.tz, t),
+    px: lerp(a.px, b.px, t), pz: lerp(a.pz, b.pz, t),
+    heading: angleLerp(a.heading, b.heading, t), s: clamped,
+  };
+}
+function routePoint(sDist, lateral) {
+  const sm = sampleRoute(sDist);
+  return { x: sm.x + sm.px * lateral, z: sm.z + sm.pz * lateral, heading: sm.heading, sample: sm };
+}
+function seededRng(seedText) {
+  let h = 2166136261;
+  for (const ch of seedText) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); }
+  return () => { h = Math.imul(h ^ (h >>> 15), 2246822507); h ^= h >>> 13; return ((h >>> 0) % 100000) / 100000; };
+}
+
+// Obstacles, enemies and collectibles laid out by distance along the
+// linear route. Deterministic per level. Hazards stumble, never kill;
+// enemies fall to a boost hit or a landing from above.
 function buildTrackObstacles() {
   trackObstacles = [];
+  const rng = seededRng(currentTrack.id);
   const density = currentTrack.obstacleDensity;
-  const style = currentTrack.obstacleStyle || 'mixed';
-  TRACK_GATES.forEach((gate, i) => {
-    const next = TRACK_GATES[(i + 1) % TRACK_GATES.length];
-    const dx = next.x - gate.x, dz = next.z - gate.z;
-    const len = Math.hypot(dx, dz) || 1;
-    const ux = dx / len, uz = dz / len;
-    const px = -uz, pz = ux;
-    const heading = Math.atan2(dx, dz);
-    const at = (frac, lateral) => ({
-      x: gate.x + dx * frac + px * lateral,
-      z: gate.z + dz * frac + pz * lateral,
-    });
-    // Slalom: alternating rocks and spike cacti just off the racing line.
-    // Slalom levels pack them closer to the line; sparse levels barely any.
-    const slalomCount = style === 'sparse'
-      ? Math.max(0, Math.round(len / 70 * density))
-      : Math.max(2, Math.round(len / (style === 'slalom' ? 24 : 34) * density));
-    for (let k = 0; k < slalomCount; k++) {
-      const frac = 0.22 + (0.56 * (k + 0.5)) / slalomCount;
-      const lateral = (k % 2 === 0 ? 1 : -1) * ((style === 'slalom' ? 2.6 : 3.4) + (i % 3));
-      const pos = at(frac, lateral);
-      trackObstacles.push({ type: k % 2 === 0 ? 'rock' : 'cactus', x: pos.x, z: pos.z, r: 1.5, heading, cd: 0 });
+  const finishS = routeLength - 12;
+  const add = (type, sDist, lane, extra = {}) => {
+    const lateral = LANES[lane + 1] + (extra.lateralJitter || 0);
+    const pt = routePoint(sDist, lateral);
+    trackObstacles.push({ type, s: sDist, lane, lateral, x: pt.x, z: pt.z, heading: pt.heading, r: extra.r || 1.6, cd: 0, active: true, y: extra.y || 0, phase: rng() * Math.PI * 2 });
+  };
+  // Obstacle patterns. Barrier rows are jumpable or leave a lane open,
+  // so the run never walls the player in.
+  let sDist = 62;
+  let pattern = 0;
+  const cycle = [0.34, 0.5, 0.76, 0.64, 0.1, 0.34, 0.96, 0.86, 0.5, 0.76];
+  const offset = currentTrack.level % 2;
+  while (sDist < finishS - 40) {
+    const lane = Math.floor(rng() * 3) - 1;
+    const pick = cycle[(pattern + offset) % cycle.length];
+    if (pick < 0.24) {
+      add(rng() < 0.5 ? 'rock' : 'cactus', sDist, lane);
+      if (density > 0.9 && rng() < 0.6) add(rng() < 0.5 ? 'post' : 'rock', sDist + 7, lane === 1 ? -1 : lane + 1);
+    } else if (pick < 0.44) {
+      // Barrier row: two lanes blocked, one open, all jumpable.
+      const open = Math.floor(rng() * 3) - 1;
+      for (const l of [-1, 0, 1]) if (l !== open) add('barrier', sDist, l);
+      // Shard arc rewards jumping the blocked lane.
+      for (let k = -2; k <= 2; k++) add('shard', sDist + k * 3.4, open === 0 ? 1 : 0, { y: 2.1 - Math.abs(k) * 0.45, r: 2 });
+    } else if (pick < 0.58) {
+      add('ramp', sDist, lane, { r: 2.6 });
+      for (let k = 0; k < 5; k++) add('shard', sDist + 9 + k * 4, lane, { y: 2.6 - Math.abs(k - 2) * 0.55, r: 2 });
+    } else if (pick < 0.7) {
+      add('gap', sDist, 0, { r: 3.2 });
+      for (let k = -1; k <= 1; k++) add('shard', sDist + k * 4, lane, { y: 2.2 - Math.abs(k) * 0.5, r: 2 });
+    } else if (pick < 0.82) {
+      add('boost', sDist, lane, { r: 3 });
+    } else if (pick < 0.92 && currentTrack.level >= 4) {
+      add('tornado', sDist, lane, { r: 2.8 });
+    } else {
+      add('post', sDist, lane);
+      add('post', sDist + 8, -lane);
     }
-    // Launch ramps aimed down the track. Ramp levels get one per leg
-    // plus a second on long legs; other levels only on longer legs.
-    if (len > (style === 'ramps' ? 38 : 55)) {
-      const pos = at(0.52, 0);
-      trackObstacles.push({ type: 'ramp', x: pos.x, z: pos.z, r: 3.2, heading, cd: 0 });
-      if (style === 'ramps' && len > 85) {
-        const pos2 = at(0.8, 1.5);
-        trackObstacles.push({ type: 'ramp', x: pos2.x, z: pos2.z, r: 3.2, heading, cd: 0 });
-      }
-    }
-    // Boost pad near the gate exit rewards a clean line. Boost levels
-    // add a second pad mid-leg for fast straights.
-    const boost = at(0.14, (i % 2 === 0 ? -2.2 : 2.2));
-    trackObstacles.push({ type: 'boost', x: boost.x, z: boost.z, r: 3.4, heading, cd: 0 });
-    if (style === 'boost' && len > 60) {
-      const boost2 = at(0.66, (i % 2 === 0 ? 2.2 : -2.2));
-      trackObstacles.push({ type: 'boost', x: boost2.x, z: boost2.z, r: 3.4, heading, cd: 0 });
-    }
-    // Narrow post pair on post levels and dense courses: thread the needle.
-    if (style === 'posts' || density >= 0.95) {
-      const pos = at(0.78, 0);
-      for (const side of [-1, 1]) {
-        trackObstacles.push({ type: 'post', x: pos.x + px * side * 3.1, z: pos.z + pz * side * 3.1, r: 0.85, heading, cd: 0 });
-      }
-    }
-  });
-  return trackObstacles;
+    pattern++;
+    sDist += clamp(42 / density, 25, 52) * (0.85 + rng() * 0.3);
+  }
+  // Enemies on the line: sand maws, swooping buzzards, spike cacti
+  // that walk the track. Boost through them or land on them.
+  const enemyTypes = ['maw', 'buzzard', 'spiker'];
+  let e = 0;
+  for (let es = 82; es < finishS - 35; es += currentTrack.enemyEvery * (0.85 + rng() * 0.35)) {
+    const lane = Math.floor(rng() * 3) - 1;
+    add(enemyTypes[e++ % enemyTypes.length], es, lane, { r: 1.8 });
+  }
+  // Shard lines reward the racing line between patterns.
+  for (let ss = 48; ss < finishS - 25; ss += 54 + rng() * 26) {
+    const lane = Math.floor(rng() * 3) - 1;
+    for (let k = 0; k < 5; k++) add('shard', ss + k * 3.6, lane, { y: 0.95, r: 2 });
+  }
+  trackObstacles.sort((a, b) => a.s - b.s);
 }
 
 
-// ---------------------------------------------------------------- track surface
-// Maxwell could not tell where the track was: gold gates on open dunes.
-// Every level now gets a real racing surface that follows its circuit:
-// a packed darker-sand ribbon (carved banks, cream edge lines, dished
-// bed) laid over the terrain, stone edging along both borders, wooden
-// marker posts with pennant flags and a sagging rope line, and painted
-// direction chevrons down the middle. One merged ribbon mesh plus
-// instanced stones/posts/flags/chevrons and one rope line: six extra
-// draw calls, and the player can see where the track begins and which
-// way it runs at full speed.
-let trackVisualStats = null;
 function buildTrackSurface(dummy) {
-  const curve = new THREE.CatmullRomCurve3(
-    TRACK_GATES.map((g) => new THREE.Vector3(g.x, 0, g.z)),
-    true, 'catmullrom', 0.12,
-  );
-  const length = curve.getLength();
-  const samples = Math.max(48, Math.min(260, Math.round(length / 4)));
-  const points = curve.getSpacedPoints(samples).slice(0, samples);
-  const frames = points.map((point, i) => {
-    const prev = points[(i - 1 + samples) % samples];
-    const next = points[(i + 1) % samples];
-    let tx = next.x - prev.x, tz = next.z - prev.z;
-    const tl = Math.hypot(tx, tz) || 1;
-    tx /= tl; tz /= tl;
-    return { x: point.x, z: point.z, tx, tz, px: -tz, pz: tx, heading: Math.atan2(tx, tz) };
-  });
-  const at = (frame, lateral) => ({
-    x: frame.x + frame.px * lateral,
-    z: frame.z + frame.pz * lateral,
-  });
-
-  // Packed-sand ribbon: raised carved bank, cream edge line, dark bed.
+  // Packed darker-sand ribbon along the open linear route: carved
+  // banks, cream edge lines, stone edging, marker posts with pennants
+  // and rope, gold direction chevrons. Merged/instanced, few draws.
+  const halfWidth = 7.6;
+  const step = 2; // routeSamples are ~2 m apart; use every other one
+  const frames = routeSamples.filter((_, i) => i % step === 0 || i === routeSamples.length - 1);
   const columns = [
-    { lat: -7.6, lift: 0.3, color: new THREE.Color(0xc98a4e) },
-    { lat: -6.7, lift: 0.24, color: new THREE.Color(0xf7e3b0) },
-    { lat: -6.0, lift: 0.17, color: new THREE.Color(0x8f5527) },
-    { lat: -2.8, lift: 0.14, color: new THREE.Color(0x9c5f2e) },
-    { lat: 0, lift: 0.13, color: new THREE.Color(0xa56833) },
-    { lat: 2.8, lift: 0.14, color: new THREE.Color(0x9c5f2e) },
-    { lat: 6.0, lift: 0.17, color: new THREE.Color(0x8f5527) },
-    { lat: 6.7, lift: 0.24, color: new THREE.Color(0xf7e3b0) },
-    { lat: 7.6, lift: 0.3, color: new THREE.Color(0xc98a4e) },
+    { lat: -halfWidth - 1.7, lift: 0.5, color: [0.62, 0.42, 0.24] },
+    { lat: -halfWidth - 0.35, lift: 0.16, color: [0.95, 0.87, 0.66] },
+    { lat: -halfWidth + 0.7, lift: 0.1, color: [0.55, 0.36, 0.2] },
+    { lat: 0, lift: 0.09, color: [0.6, 0.4, 0.22] },
+    { lat: halfWidth - 0.7, lift: 0.1, color: [0.55, 0.36, 0.2] },
+    { lat: halfWidth + 0.35, lift: 0.16, color: [0.95, 0.87, 0.66] },
+    { lat: halfWidth + 1.7, lift: 0.5, color: [0.62, 0.42, 0.24] },
   ];
-  const cols = columns.length;
-  const positions = new Float32Array(samples * cols * 3);
-  const colors = new Float32Array(samples * cols * 3);
-  const indices = [];
-  frames.forEach((frame, i) => {
-    columns.forEach((col, j) => {
-      const pos = at(frame, col.lat);
-      const k = (i * cols + j) * 3;
-      positions[k] = pos.x;
-      positions[k + 1] = groundY(pos.x, pos.z) + col.lift;
-      positions[k + 2] = pos.z;
-      const shade = 0.94 + hash2(i * 0.37, j * 1.7) * 0.12;
-      colors[k] = col.color.r * shade;
-      colors[k + 1] = col.color.g * shade;
-      colors[k + 2] = col.color.b * shade;
-    });
-    const nextI = (i + 1) % samples;
-    for (let j = 0; j < cols - 1; j++) {
-      const a = i * cols + j, b = nextI * cols + j;
-      indices.push(a, a + 1, b, b, a + 1, b + 1);
+  const positions = [], colors = [], indices = [];
+  frames.forEach((f, i) => {
+    for (const col of columns) {
+      const x = f.x + f.px * col.lat, z = f.z + f.pz * col.lat;
+      positions.push(x, groundY(x, z) + col.lift, z);
+      colors.push(...col.color);
+    }
+    if (i > 0) {
+      const a = (i - 1) * columns.length, b = i * columns.length;
+      for (let c = 0; c < columns.length - 1; c++) {
+        indices.push(a + c, b + c, a + c + 1, b + c, b + c + 1, a + c + 1);
+      }
     }
   });
   const ribbonGeo = new THREE.BufferGeometry();
-  ribbonGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  ribbonGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  ribbonGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
+  ribbonGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(colors), 3));
   ribbonGeo.setIndex(indices);
   ribbonGeo.computeVertexNormals();
-  const ribbon = new THREE.Mesh(ribbonGeo, new THREE.MeshStandardMaterial({
-    vertexColors: true, roughness: 1, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
-  }));
-  ribbon.name = 'track-ribbon';
+  const ribbon = new THREE.Mesh(ribbonGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, polygonOffset: true, polygonOffsetFactor: -2, side: THREE.DoubleSide }));
   ribbon.receiveShadow = true;
-  ribbon.castShadow = false;
   trackGroup.add(ribbon);
 
-  // Stone edging: instanced rocks hugging both borders.
-  const stoneStep = Math.max(1, Math.round(9 / (length / samples)));
-  const stoneFrames = frames.filter((_, i) => i % stoneStep === 0);
-  const stones = new THREE.InstancedMesh(
-    new THREE.IcosahedronGeometry(0.46, 0),
-    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.97, flatShading: true }),
-    stoneFrames.length * 2,
-  );
-  stones.name = 'track-border-stones';
-  const stonePalette = [0x9a6a44, 0x8d7357, 0xb08256, 0x7c5a3c].map((c) => new THREE.Color(c));
-  let stoneIndex = 0;
-  for (const frame of stoneFrames) {
-    for (const side of [-1, 1]) {
-      const jitter = (hash2(frame.x * 0.13 + side, frame.z * 0.17) - 0.5) * 0.5;
-      const pos = at(frame, side * (7.85 + jitter * 0.4));
-      dummy.position.set(pos.x, groundY(pos.x, pos.z) + 0.22, pos.z);
-      dummy.rotation.set(hash2(pos.x, pos.z) * 0.8, frame.heading + jitter, hash2(pos.z, pos.x) * 0.8);
-      const sc = 0.85 + hash2(pos.x * 2, pos.z * 2) * 0.55;
-      dummy.scale.set(sc * 1.25, sc * 0.72, sc);
-      dummy.updateMatrix();
-      stones.setMatrixAt(stoneIndex, dummy.matrix);
-      stones.setColorAt(stoneIndex, stonePalette[stoneIndex % stonePalette.length]);
-      stoneIndex++;
-    }
-  }
-  stones.castShadow = false;
-  stones.receiveShadow = true;
-  trackGroup.add(stones);
-
-  // Marker posts with pennants and a sagging rope line on both sides.
-  const postStep = Math.max(2, Math.round(26 / (length / samples)));
-  const postFrames = frames.filter((_, i) => i % postStep === 0);
-  const posts = new THREE.InstancedMesh(
-    new THREE.CylinderGeometry(0.09, 0.12, 1.6, 6),
-    new THREE.MeshStandardMaterial({ color: 0x4a2d1b, roughness: 0.95 }),
-    postFrames.length * 2,
-  );
-  posts.name = 'track-marker-posts';
-  const pennants = new THREE.InstancedMesh(
-    new THREE.PlaneGeometry(1.05, 0.55),
-    new THREE.MeshStandardMaterial({ color: 0xffffff, side: THREE.DoubleSide, roughness: 0.85, emissive: 0x332200, emissiveIntensity: 0.35 }),
-    postFrames.length * 2,
-  );
-  pennants.name = 'track-marker-pennants';
-  const pennantPalette = [0x15917b, 0xb84a39, 0xffd166, 0xf2e5c8].map((c) => new THREE.Color(c));
-  const ropePositions = [];
-  let postIndex = 0;
-  for (const side of [-1, 1]) {
-    const tops = [];
-    postFrames.forEach((frame, i) => {
-      const pos = at(frame, side * 8.55);
-      const gy = groundY(pos.x, pos.z);
-      dummy.position.set(pos.x, gy + 0.8, pos.z);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.setScalar(1);
-      dummy.updateMatrix();
-      posts.setMatrixAt(postIndex, dummy.matrix);
-      dummy.position.set(pos.x + frame.tx * 0.55, gy + 1.42, pos.z + frame.tz * 0.55);
-      dummy.rotation.set(0, frame.heading + Math.PI / 2, 0);
-      dummy.updateMatrix();
-      pennants.setMatrixAt(postIndex, dummy.matrix);
-      pennants.setColorAt(postIndex, pennantPalette[(i + (side > 0 ? 2 : 0)) % pennantPalette.length]);
-      tops.push(new THREE.Vector3(pos.x, gy + 1.38, pos.z));
-      postIndex++;
-    });
-    for (let i = 0; i < tops.length; i++) {
-      const a = tops[i], b = tops[(i + 1) % tops.length];
-      const mid = a.clone().add(b).multiplyScalar(0.5);
-      mid.y = Math.min(a.y, b.y) - 0.32;
-      ropePositions.push(a.x, a.y, a.z, mid.x, mid.y, mid.z, mid.x, mid.y, mid.z, b.x, b.y, b.z);
-    }
-  }
-  posts.castShadow = false;
-  pennants.castShadow = false;
-  trackGroup.add(posts);
-  trackGroup.add(pennants);
-  const ropeGeo = new THREE.BufferGeometry();
-  ropeGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(ropePositions), 3));
-  const rope = new THREE.LineSegments(ropeGeo, new THREE.LineBasicMaterial({ color: 0xf2e5c8, transparent: true, opacity: 0.85 }));
-  rope.name = 'track-rope-line';
-  trackGroup.add(rope);
-
-  // Painted direction chevrons down the middle of the bed.
-  const chevronStep = Math.max(2, Math.round(30 / (length / samples)));
-  const chevronFrames = frames.filter((_, i) => i % chevronStep === Math.floor(chevronStep / 2));
-  const chevronGeo = new THREE.BufferGeometry();
-  // Two flat quads forming a forward chevron, local +Z is travel direction.
-  chevronGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([
-    0, 0, 1.9, -2.5, 0, -0.9, -2.5, 0, -2.1, 0, 0, 0.45,
-    0, 0, 1.9, 0, 0, 0.45, 2.5, 0, -2.1, 2.5, 0, -0.9,
-  ]), 3));
-  chevronGeo.setIndex([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
-  chevronGeo.computeVertexNormals();
-  const chevrons = new THREE.InstancedMesh(
-    chevronGeo,
-    new THREE.MeshStandardMaterial({
-      color: 0xffd166, roughness: 0.8, emissive: 0x7a3c00, emissiveIntensity: 0.4, side: THREE.DoubleSide,
-      polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
-    }),
-    chevronFrames.length,
-  );
-  chevrons.name = 'track-chevrons';
-  chevronFrames.forEach((frame, i) => {
-    const gy = groundY(frame.x, frame.z);
-    const aheadY = groundY(frame.x + frame.tx * 4, frame.z + frame.tz * 4);
-    dummy.position.set(frame.x, gy + 0.3, frame.z);
-    dummy.rotation.order = 'YXZ';
-    dummy.rotation.set(-Math.atan2(aheadY - gy, 4), frame.heading, 0);
-    dummy.scale.setScalar(1);
-    dummy.updateMatrix();
-    chevrons.setMatrixAt(i, dummy.matrix);
-  });
-  dummy.rotation.order = 'XYZ';
-  chevrons.castShadow = false;
-  chevrons.receiveShadow = true;
-  trackGroup.add(chevrons);
-
-  trackVisualStats = {
-    levelId: currentTrack.id,
-    trackLength: Math.round(length),
-    ribbonSamples: samples,
-    ribbonVertices: samples * cols,
-    borderStones: stoneFrames.length * 2,
-    markerPosts: postFrames.length * 2,
-    pennants: postFrames.length * 2,
-    ropeSegments: ropePositions.length / 6,
-    chevrons: chevronFrames.length,
-    halfWidth: 7.6,
+  const place = (list, geo, mat, fn) => {
+    if (!list.length) { geo.dispose(); return null; }
+    const inst = new THREE.InstancedMesh(geo, mat, list.length);
+    list.forEach((item, i) => { fn(item); dummy.updateMatrix(); inst.setMatrixAt(i, dummy.matrix); });
+    inst.castShadow = false; inst.receiveShadow = true;
+    trackGroup.add(inst);
+    return inst;
   };
-  return trackVisualStats;
+  const every = (meters) => routeSamples.filter((f, i) => i % Math.max(1, Math.round(meters / 2)) === 0);
+  const stones = [];
+  for (const f of every(9)) for (const side of [-1, 1]) stones.push({ f, side });
+  place(stones, new THREE.DodecahedronGeometry(0.55, 0),
+    new THREE.MeshStandardMaterial({ color: 0x8a6a4a, roughness: 1, flatShading: true }),
+    ({ f, side }) => {
+      const x = f.x + f.px * side * (halfWidth + 1.1), z = f.z + f.pz * side * (halfWidth + 1.1);
+      dummy.position.set(x, groundY(x, z) + 0.32, z);
+      dummy.rotation.set(0.3, f.s, 0.2); dummy.scale.setScalar(1);
+    });
+  const posts = [];
+  for (const f of every(26)) for (const side of [-1, 1]) posts.push({ f, side });
+  place(posts, new THREE.CylinderGeometry(0.09, 0.12, 2.6, 7), materials.darkWood,
+    ({ f, side }) => {
+      const x = f.x + f.px * side * (halfWidth + 1.5), z = f.z + f.pz * side * (halfWidth + 1.5);
+      dummy.position.set(x, groundY(x, z) + 1.3, z);
+      dummy.rotation.set(0, 0, 0); dummy.scale.setScalar(1);
+    });
+  place(posts, new THREE.PlaneGeometry(1.25, 0.62),
+    new THREE.MeshStandardMaterial({ color: 0xff8c42, side: THREE.DoubleSide, roughness: 0.85, emissive: 0x5a2400, emissiveIntensity: 0.3 }),
+    ({ f, side }) => {
+      const x = f.x + f.px * side * (halfWidth + 1.5), z = f.z + f.pz * side * (halfWidth + 1.5);
+      dummy.position.set(x, groundY(x, z) + 2.35, z);
+      dummy.rotation.set(0, f.heading, 0); dummy.scale.setScalar(1);
+    });
+  const ropePts = [];
+  for (const side of [-1, 1]) {
+    const sidePosts = posts.filter((p) => p.side === side);
+    for (let i = 0; i + 1 < sidePosts.length; i++) {
+      const a = sidePosts[i].f, b = sidePosts[i + 1].f;
+      const ax = a.x + a.px * side * (halfWidth + 1.5), az = a.z + a.pz * side * (halfWidth + 1.5);
+      const bx = b.x + b.px * side * (halfWidth + 1.5), bz = b.z + b.pz * side * (halfWidth + 1.5);
+      ropePts.push(new THREE.Vector3(ax, groundY(ax, az) + 2.2, az),
+        new THREE.Vector3((ax + bx) / 2, groundY((ax + bx) / 2, (az + bz) / 2) + 1.85, (az + bz) / 2),
+        new THREE.Vector3(bx, groundY(bx, bz) + 2.2, bz));
+    }
+  }
+  const rope = new THREE.LineSegments(
+    new THREE.BufferGeometry().setFromPoints(ropePts),
+    new THREE.LineBasicMaterial({ color: 0x6a4a2a }));
+  trackGroup.add(rope);
+  const chevrons = every(30);
+  const chevGeo = new THREE.ConeGeometry(1.5, 3.4, 3);
+  chevGeo.rotateX(Math.PI / 2);
+  chevGeo.scale(1, 0.08, 1);
+  place(chevrons, chevGeo, new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.75, depthWrite: false }),
+    (f) => {
+      dummy.position.set(f.x, groundY(f.x, f.z) + 0.24, f.z);
+      dummy.rotation.set(0, f.heading, 0); dummy.scale.setScalar(1);
+    });
+  trackVisualStats = {
+    levelId: currentTrack.id, trackLength: Math.round(routeLength),
+    ribbonSamples: frames.length, ribbonVertices: positions.length / 3,
+    borderStones: stones.length, markerPosts: posts.length,
+    pennants: posts.length, ropeSegments: ropePts.length / 2,
+    chevrons: chevrons.length, halfWidth, linear: true, laps: 0,
+  };
 }
+
 
 function createRaceTrack() {
   if (trackGroup) disposeGroup(trackGroup);
   trackGroup = new THREE.Group();
   scene.add(trackGroup);
-  const poleGeo = new THREE.CylinderGeometry(0.09, 0.11, 6.5, 8);
-  const poleMat = new THREE.MeshStandardMaterial({ color: 0x4a2d1b, roughness: 0.9 });
-  const poles = new THREE.InstancedMesh(poleGeo, poleMat, TRACK_GATES.length * 2);
-  const flagGeo = new THREE.PlaneGeometry(1.7, 1.05);
-  const flagMat = new THREE.MeshStandardMaterial({ color: 0xffd166, side: THREE.DoubleSide, roughness: 0.85, emissive: 0x7a3c00, emissiveIntensity: 0.25 });
-  const flags = new THREE.InstancedMesh(flagGeo, flagMat, TRACK_GATES.length);
-  const ringGeo = new THREE.TorusGeometry(GATE_RADIUS, 0.18, 8, 40);
-  ringGeo.rotateX(Math.PI / 2);
-  const ringMat = new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.55, depthWrite: false });
-  const rings = new THREE.InstancedMesh(ringGeo, ringMat, TRACK_GATES.length);
   const dummy = new THREE.Object3D();
-  TRACK_GATES.forEach((gate, i) => {
-    const next = TRACK_GATES[(i + 1) % TRACK_GATES.length];
-    const dx = next.x - gate.x, dz = next.z - gate.z;
-    const len = Math.hypot(dx, dz) || 1;
-    const px = -dz / len, pz = dx / len;
-    const gy = groundY(gate.x, gate.z);
-    for (const side of [-1, 1]) {
-      dummy.position.set(gate.x + px * side * 7.0, gy + 3.25, gate.z + pz * side * 7.0);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.setScalar(1);
-      dummy.updateMatrix();
-      poles.setMatrixAt(i * 2 + (side === -1 ? 0 : 1), dummy.matrix);
-    }
-    dummy.position.set(gate.x + px * 7.85, gy + 5.9, gate.z + pz * 7.85);
-    dummy.rotation.set(0, Math.atan2(dx, dz), 0);
-    dummy.updateMatrix();
-    flags.setMatrixAt(i, dummy.matrix);
-    dummy.position.set(gate.x, gy + 0.3, gate.z);
-    dummy.rotation.set(0, 0, 0);
-    dummy.updateMatrix();
-    rings.setMatrixAt(i, dummy.matrix);
-  });
-  poles.castShadow = false; flags.castShadow = false; rings.castShadow = false;
   buildTrackSurface(dummy);
-  trackGroup.add(poles); trackGroup.add(flags); trackGroup.add(rings);
-  // Checkered start/finish line at gate 0.
+  // Start and finish arches: tall poles, flags, checkered lines.
   const canvas = document.createElement('canvas');
   canvas.width = 128; canvas.height = 32;
   const ctx = canvas.getContext('2d');
@@ -2666,15 +2366,30 @@ function createRaceTrack() {
     ctx.fillRect(x * 8, y * 8, 8, 8);
   }
   const tex = new THREE.CanvasTexture(canvas);
-  const lineGeo = new THREE.PlaneGeometry(13.4, 2.6);
-  lineGeo.rotateX(-Math.PI / 2);
-  const g0 = TRACK_GATES[0], g1 = TRACK_GATES[1];
-  const line = mesh(lineGeo, new THREE.MeshStandardMaterial({ map: tex, roughness: 0.9 }), g0.x, groundY(g0.x, g0.z) + 0.25, g0.z, trackGroup);
-  line.rotation.y = Math.atan2(g1.x - g0.x, g1.z - g0.z);
-  line.castShadow = false;
+  const poleGeo = new THREE.CylinderGeometry(0.14, 0.17, 8.5, 8);
+  const poleMat = new THREE.MeshStandardMaterial({ color: 0x4a2d1b, roughness: 0.9 });
+  const flagGeo = new THREE.PlaneGeometry(2.6, 1.5);
+  for (const [sDist, color] of [[10, 0x8ee8ff], [routeLength - 12, 0xffd166]]) {
+    const sm = sampleRoute(sDist);
+    for (const side of [-1, 1]) {
+      const x = sm.x + sm.px * side * 7.4, z = sm.z + sm.pz * side * 7.4;
+      const pole = mesh(poleGeo, poleMat, x, groundY(x, z) + 4.25, z, trackGroup);
+      pole.castShadow = false;
+      const flag = mesh(flagGeo, new THREE.MeshStandardMaterial({ color, side: THREE.DoubleSide, roughness: 0.85, emissive: color, emissiveIntensity: 0.18 }),
+        x + sm.px * side * 1.1, groundY(x, z) + 7.6, z + sm.pz * side * 1.1, trackGroup);
+      flag.rotation.y = sm.heading;
+      flag.castShadow = false;
+    }
+    const lineGeo = new THREE.PlaneGeometry(14.6, 2.8);
+    lineGeo.rotateX(-Math.PI / 2);
+    const line = mesh(lineGeo, new THREE.MeshStandardMaterial({ map: tex, roughness: 0.9 }),
+      sm.x, groundY(sm.x, sm.z) + 0.26, sm.z, trackGroup);
+    line.rotation.y = sm.heading;
+    line.castShadow = false;
+  }
   createObstacleMeshes(dummy);
-  createGustZones();
 }
+
 
 function createObstacleMeshes(dummy) {
   buildTrackObstacles();
@@ -2682,7 +2397,15 @@ function createObstacleMeshes(dummy) {
   const addInstanced = (geo, mat, list, place) => {
     if (!list.length) { geo.dispose(); return; }
     const inst = new THREE.InstancedMesh(geo, mat, list.length);
-    list.forEach((o, i) => { place(o); dummy.updateMatrix(); inst.setMatrixAt(i, dummy.matrix); });
+    list.forEach((o, i) => {
+      place(o); dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
+      o.inst = inst; o.instIndex = i;
+      o.baseMatrix = dummy.matrix.clone();
+      o.basePos = dummy.position.clone();
+      o.baseScale = dummy.scale.clone();
+      o.baseRotY = dummy.rotation.y;
+    });
     inst.castShadow = false; inst.receiveShadow = true;
     trackGroup.add(inst);
   };
@@ -2698,7 +2421,21 @@ function createObstacleMeshes(dummy) {
     dummy.position.set(o.x, groundY(o.x, o.z), o.z);
     dummy.rotation.set(0, o.heading, 0); dummy.scale.setScalar(1.15);
   });
-  // Launch ramp: a sand wedge with a bright lip, aimed down the track.
+  // Wooden barrier with red stripes: jump it or take the open lane.
+  addInstanced(new THREE.BoxGeometry(3.4, 1.5, 0.4),
+    new THREE.MeshStandardMaterial({ color: 0xb84a39, roughness: 0.85, emissive: 0x3a0d08, emissiveIntensity: 0.35 }),
+    byType('barrier'), (o) => {
+      dummy.position.set(o.x, groundY(o.x, o.z) + 0.95, o.z);
+      dummy.rotation.set(0, o.heading, 0); dummy.scale.setScalar(1);
+    });
+  // Sand pit gap across the track: jump it or bog down.
+  const gapGeo = new THREE.PlaneGeometry(15, 6);
+  gapGeo.rotateX(-Math.PI / 2);
+  addInstanced(gapGeo, new THREE.MeshStandardMaterial({ color: 0x2e1c0e, roughness: 1 }),
+    byType('gap'), (o) => {
+      dummy.position.set(o.x, groundY(o.x, o.z) + 0.3, o.z);
+      dummy.rotation.set(0, o.heading, 0); dummy.scale.setScalar(1);
+    });
   const rampGeo = new THREE.BoxGeometry(4.6, 0.5, 5.2);
   addInstanced(rampGeo, new THREE.MeshStandardMaterial({ color: 0xe8a34c, roughness: 0.85, emissive: 0x6a3400, emissiveIntensity: 0.35 }),
     byType('ramp'), (o) => {
@@ -2718,49 +2455,166 @@ function createObstacleMeshes(dummy) {
       dummy.position.set(o.x, groundY(o.x, o.z) + 1.8, o.z);
       dummy.rotation.set(0, 0, 0); dummy.scale.setScalar(1);
     });
+  const tornadoGeo = new THREE.ConeGeometry(2.3, 7.5, 12, 1, true);
+  tornadoGeo.translate(0, 3.75, 0);
+  addInstanced(tornadoGeo, new THREE.MeshStandardMaterial({ color: 0xe8d9b8, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false }),
+    byType('tornado'), (o) => {
+      dummy.position.set(o.x, groundY(o.x, o.z), o.z);
+      dummy.rotation.set(Math.PI, o.heading, 0); dummy.scale.setScalar(1);
+    });
+  // Gold sun shards.
+  addInstanced(new THREE.OctahedronGeometry(0.62, 0),
+    new THREE.MeshStandardMaterial({ color: 0xffd166, emissive: 0xa86a00, emissiveIntensity: 0.85, roughness: 0.3, flatShading: true }),
+    byType('shard'), (o) => {
+      dummy.position.set(o.x, groundY(o.x, o.z) + o.y + 0.6, o.z);
+      dummy.rotation.set(0, o.phase, 0); dummy.scale.set(1, 1.5, 1);
+    });
+  // Enemies: sand maw mound, swooping buzzard, walking spike cactus.
+  const mawGeo = new THREE.SphereGeometry(1.5, 12, 8);
+  mawGeo.scale(1, 0.62, 1.25);
+  addInstanced(mawGeo, new THREE.MeshStandardMaterial({ color: 0x7a4a2e, roughness: 0.95, flatShading: true }),
+    byType('maw'), (o) => {
+      dummy.position.set(o.x, groundY(o.x, o.z) + 0.55, o.z);
+      dummy.rotation.set(0, o.heading + Math.PI, 0); dummy.scale.setScalar(1);
+    });
+  const buzzGeo = new THREE.ConeGeometry(0.85, 2.6, 8);
+  buzzGeo.rotateX(-Math.PI / 2);
+  buzzGeo.scale(1.9, 0.55, 1);
+  addInstanced(buzzGeo, new THREE.MeshStandardMaterial({ color: 0x4a3428, roughness: 0.9, flatShading: true }),
+    byType('buzzard'), (o) => {
+      dummy.position.set(o.x, groundY(o.x, o.z) + 2.1, o.z);
+      dummy.rotation.set(0, o.heading + Math.PI, 0); dummy.scale.setScalar(1);
+    });
+  const spikerGeo = new THREE.CapsuleGeometry(0.62, 1.7, 3, 8);
+  spikerGeo.translate(0, 1.5, 0);
+  addInstanced(spikerGeo, new THREE.MeshStandardMaterial({ color: 0x2e7a3e, roughness: 0.9, emissive: 0x0d2e14, emissiveIntensity: 0.4 }),
+    byType('spiker'), (o) => {
+      dummy.position.set(o.x, groundY(o.x, o.z), o.z);
+      dummy.rotation.set(0, o.heading + Math.PI, 0); dummy.scale.setScalar(1.15);
+    });
 }
-
-function updateObstacles(dt) {
-  if (state.mode !== 'playing' || race.phase !== 'racing') return;
+function hideObstacle(o) {
+  if (!o.inst) return;
+  const dummy = new THREE.Object3D();
+  dummy.position.copy(o.basePos);
+  dummy.scale.setScalar(0.0001);
+  dummy.updateMatrix();
+  o.inst.setMatrixAt(o.instIndex, dummy.matrix);
+  o.inst.instanceMatrix.needsUpdate = true;
+}
+function restoreObstacles() {
   for (const o of trackObstacles) {
-    o.cd = Math.max(0, o.cd - dt);
-    if (o.cd > 0) continue;
-    const dist = Math.hypot(player.pos.x - o.x, player.pos.z - o.z);
-    if (dist > o.r) continue;
-    if (o.type === 'rock' || o.type === 'cactus' || o.type === 'post') {
-      if (player.airborne) continue;
-      o.cd = 1.2;
-      slowPlayer(o.type === 'post' ? 0.5 : 0.58, new THREE.Vector3(o.x, player.pos.y, o.z), 0.7);
-      showToast(o.type === 'cactus' ? '<strong>Spike cactus!</strong> Speed lost.' : '<strong>Clipped it!</strong> Speed lost.', 1.8);
-    } else if (o.type === 'ramp') {
-      if (player.airborne || player.speed < 8) continue;
-      o.cd = 2;
-      player.airborne = true;
-      player.airTime = 0;
-      player.vy = 8.5 + player.speed * 0.22;
-      player.speed = Math.min(player.speed + 3, 30);
-      spawnParticles(player.pos.clone(), 30, 0xffe2a8, 5, 0.7, -3);
-      showToast('<strong>Ramp launch!</strong> Land clean to keep your speed.', 1.8);
-      audio.boost(0.45);
-    } else if (o.type === 'boost') {
-      o.cd = 3;
-      player.dashT = Math.max(player.dashT, 0.5);
-      player.dashCd = 0;
-      player.speed = Math.min(player.speed + 8, 30);
-      spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 0.7, 0)), 36, 0x8ee8ff, 6, 0.6, -2);
-      showToast('<strong>Boost pad!</strong>', 1.4);
-      audio.boost(0.7);
+    o.active = true; o.cd = 0;
+    if (o.inst && o.baseMatrix) {
+      o.inst.setMatrixAt(o.instIndex, o.baseMatrix);
+      o.inst.instanceMatrix.needsUpdate = true;
     }
   }
 }
 
+
+const ENEMY_TYPES = new Set(['maw', 'buzzard', 'spiker']);
+function updateObstacles(dt) {
+  // Idle animation for nearby shards and buzzards, cheap and local.
+  const dummy = updateObstacles.dummy || (updateObstacles.dummy = new THREE.Object3D());
+  for (const o of trackObstacles) {
+    if (!o.active || !o.inst) continue;
+    const ds = o.s - player.s;
+    if (ds < -14 || ds > 90) continue;
+    if (o.type === 'shard' || o.type === 'buzzard' || o.type === 'maw' || o.type === 'tornado') {
+      dummy.position.copy(o.basePos);
+      if (o.type === 'shard') dummy.position.y += Math.sin(state.time * 3 + o.phase) * 0.18;
+      if (o.type === 'buzzard') dummy.position.y += Math.sin(state.time * 2.6 + o.phase) * 0.55;
+      if (o.type === 'maw') dummy.position.y += Math.max(0, Math.sin(state.time * 2.2 + o.phase)) * 0.4;
+      dummy.rotation.set(o.type === 'tornado' ? Math.PI : 0, o.baseRotY + (o.type === 'shard' || o.type === 'tornado' ? state.time * 2.4 : 0), 0);
+      dummy.scale.copy(o.baseScale);
+      dummy.updateMatrix();
+      o.inst.setMatrixAt(o.instIndex, dummy.matrix);
+      o.inst.instanceMatrix.needsUpdate = true;
+    }
+  }
+  if (state.mode !== 'playing' || race.phase !== 'racing') return;
+  for (const o of trackObstacles) {
+    if (!o.active) continue;
+    o.cd = Math.max(0, o.cd - dt);
+    const ds = o.s - player.s;
+    if (ds < -6 || ds > 6) continue;
+    const dLat = Math.abs(player.lateral - o.lateral);
+    if (o.type === 'shard') {
+      if (Math.abs(ds) < 2.1 && dLat < 1.9 && Math.abs(player.jumpY + 0.6 - o.y) < 1.9) {
+        o.active = false;
+        hideObstacle(o);
+        player.shards++;
+        player.boostMeter = Math.min(100, player.boostMeter + 6);
+        audio.collect(player.shards);
+        spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 1.2, 0)), 12, 0xffd166, 3.5, 0.5, -1);
+      }
+      continue;
+    }
+    if (Math.abs(ds) > 1.8) continue;
+    if (ENEMY_TYPES.has(o.type)) {
+      const height = o.type === 'buzzard' ? 2.7 : 1.8;
+      if (dLat > 1.6 || player.jumpY > height || o.cd > 0) continue;
+      const landingOn = player.airborne && player.vy < 1.5 && player.jumpY > 0.3;
+      if (player.boosting || landingOn || player.speed > currentTrack.baseSpeed + 12) {
+        o.active = false;
+        hideObstacle(o);
+        player.defeats++;
+        player.boostMeter = Math.min(100, player.boostMeter + 16);
+        if (landingOn) { player.vy = 8.5; player.jumpY = Math.max(player.jumpY, 0.6); }
+        audio.defeat();
+        spawnParticles(new THREE.Vector3(o.x, groundY(o.x, o.z) + 1.2, o.z), 34, 0xffd166, 6, 0.7, -4);
+        showToast(`<strong>Enemy defeated!</strong> ${player.defeats} down. Boost meter up.`, 1.8);
+      } else if (stumblePlayer('<strong>It got you!</strong> Boost through enemies, or land on them.')) {
+        o.cd = 1.4;
+      }
+      continue;
+    }
+    if (o.cd > 0) continue;
+    if (o.type === 'ramp') {
+      if (dLat > 2.4 || player.airborne || player.speed < 8) continue;
+      o.cd = 2;
+      player.airborne = true;
+      player.airTime = 0;
+      player.vy = 9 + player.speed * 0.24;
+      player.speed = Math.min(player.speed + 3, 40);
+      spawnParticles(player.pos.clone(), 30, 0xffe2a8, 5, 0.7, -3);
+      showToast('<strong>Ramp launch!</strong> Grab the shard arc.', 1.6);
+      audio.jump();
+    } else if (o.type === 'boost') {
+      if (dLat > 3) continue;
+      o.cd = 3;
+      gustDash();
+      showToast('<strong>Boost pad!</strong>', 1.3);
+    } else if (o.type === 'gap') {
+      if (player.jumpY > 0.7) continue;
+      o.cd = 1.6;
+      if (stumblePlayer('<strong>Sand pit!</strong> Jump the dark gaps.')) player.speed *= 0.7;
+    } else if (o.type === 'tornado') {
+      if (dLat > 2.6 || player.jumpY > 3) continue;
+      o.cd = 1.8;
+      const dir = player.lane >= 0 ? -1 : 1;
+      laneChange(dir);
+      player.speed = Math.min(player.speed + 4, 38);
+      audio.roar();
+      spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 1, 0)), 40, 0xffe2a8, 6, 0.8, 1);
+      showToast('<strong>Tornado crossing!</strong> Thrown to the next lane.', 1.8);
+    } else { // rock, cactus, barrier, post
+      const clearHeight = o.type === 'barrier' ? 1.45 : o.type === 'cactus' ? 1.9 : o.type === 'post' ? 2.3 : 1.05;
+      if (dLat > 1.55 || player.jumpY > clearHeight) continue;
+      o.cd = 1.4;
+      stumblePlayer(o.type === 'barrier' ? '<strong>Barrier!</strong> Jump it or take the open lane.'
+        : o.type === 'cactus' ? '<strong>Spike cactus!</strong> Speed lost.'
+        : '<strong>Clipped it!</strong> Speed lost.');
+    }
+  }
+}
+
+
 function selectTrack(id, { reset = true } = {}) {
   const track = TRACKS.find((t) => t.id === id) || TRACKS[0];
   currentTrack = track;
-  TRACK_GATES = track.gates;
-  RACE_LAPS = track.laps;
-  GATE_RADIUS = track.gateRadius;
-  GUST_ZONES = track.gustZones;
+  buildRoute();
   try { sessionStorage.setItem('dune-wanderer-track', track.id); } catch { /* private mode */ }
   createRaceTrack();
   document.querySelectorAll('[data-level]').forEach((el) => {
@@ -2770,7 +2624,7 @@ function selectTrack(id, { reset = true } = {}) {
   const mpSelect = $('mp-track-select');
   if (mpSelect && mpSelect.value !== track.id) mpSelect.value = track.id;
   const note = $('track-note');
-  if (note) note.textContent = `${track.level === 0 ? track.name : `Level ${track.level}: ${track.name}`} · ${track.terrain} · ${track.difficulty} · ${track.gates.length} gates · ${track.laps} lap${track.laps > 1 ? 's' : ''}. ${track.blurb}`;
+  if (note) note.textContent = `${track.level === 0 ? track.name : `Level ${track.level}: ${track.name}`} · ${track.terrain} · ${track.difficulty} · ${Math.round(routeLength)} m straight run, no laps. ${track.blurb}`;
   if (reset && racers.length && race.phase !== 'countdown' && race.phase !== 'racing') resetRace();
   drawMinimap();
   return track;
@@ -2784,54 +2638,45 @@ function createRacers() {
     racers.push({
       slot: i, kind: 'ai', name: def.name, colorCss: def.css,
       group, pos: group.position, heading: 0, speed: 0,
-      gateIndex: 1, lap: 1, finished: false, finishTime: null,
+      s: 4, lane: 0, lateral: 0, laneTimer: rand(2, 5), jumpY: 0, vy: 0,
+      finished: false, finishTime: null,
       baseSpeed: def.baseSpeed, wobble: rand(0, Math.PI * 2),
       peerId: null, targetX: null, targetZ: null, targetHeading: 0, lastUpdate: 0,
     });
   }
 }
 
-function createGustZones() {
-  const mat = new THREE.MeshBasicMaterial({ color: 0x8ee8ff, transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthWrite: false });
-  for (const zone of GUST_ZONES) {
-    const ring = mesh(new THREE.TorusGeometry(zone.r, 0.35, 8, 48), mat, zone.x, groundY(zone.x, zone.z) + 0.35, zone.z, trackGroup || scene);
-    ring.rotation.x = Math.PI / 2;
-    ring.castShadow = false;
-  }
-}
-function updateGustZones() {
-  const zone = GUST_ZONES.find((z) => Math.hypot(player.pos.x - z.x, player.pos.z - z.z) < z.r);
-  player.inGustZone = !!zone;
-  if (zone && gustZoneActive !== zone) {
-    gustZoneActive = zone;
-    showToast(`<strong>Tailwind!</strong> ${zone.name} pushes you on.`, 2.2);
-    audio.boost(0.4);
-  }
-  if (!zone) gustZoneActive = null;
-}
+function createGustZones() { /* Boost pads replaced tailwind rings. */ }
+
+function updateGustZones() { player.inGustZone = false; }
+
 
 function resetRace() {
-  const g0 = TRACK_GATES[0], g1 = TRACK_GATES[1];
-  const startHeading = Math.atan2(g1.x - g0.x, g1.z - g0.z);
-  const back = new THREE.Vector3(-Math.sin(startHeading), 0, -Math.cos(startHeading));
-  const right = new THREE.Vector3(-Math.cos(startHeading), 0, Math.sin(startHeading));
-  player.pos.set(g0.x + back.x * 6, 0, g0.z + back.z * 6);
-  player.pos.y = groundY(player.pos.x, player.pos.z) + 0.12;
-  player.heading = startHeading;
-  player.speed = 0; player.vy = 0; player.airborne = false; player.airTime = 0; player.steer = 0;
+  restoreObstacles();
+  player.s = 10; player.lane = 0; player.lateral = 0;
+  player.jumpY = 0; player.vy = 0; player.airborne = false; player.airTime = 0;
+  player.speed = 0; player.steer = 0; player.boosting = false;
+  player.boostMeter = 50; player.stumbleT = 0; player.invulnT = 0;
+  player.shards = 0; player.defeats = 0;
   player.dashCd = 0; player.dashT = 0; player.slowT = 0; player.crashCd = 0;
+  const sm = sampleRoute(player.s);
+  player.pos.set(sm.x, groundY(sm.x, sm.z) + 0.12, sm.z);
+  player.heading = sm.heading;
+  chaseSnapped = false;
   race.phase = 'lobby';
-  race.raceTime = 0; race.lap = 1; race.gateIndex = 1; race.lapStart = 0;
-  race.lapTimes = []; race.bestLap = null; race.position = 1;
-  race.wrongWay = false; race.wrongWayT = 0; race.finished = false; race.finishTime = null; race.results = [];
+  race.raceTime = 0; race.position = 1; race.hintIndex = 0;
+  race.finished = false; race.finishTime = null; race.results = [];
   racers.forEach((r, i) => {
-    const row = Math.floor(i / 2), col = i % 2;
-    const lateral = col === 0 ? -3.2 : 3.2;
-    const behind = 6 + row * 6;
-    r.pos.set(g0.x + back.x * behind + right.x * lateral, 0, g0.z + back.z * behind + right.z * lateral);
-    r.pos.y = groundY(r.pos.x, r.pos.z) + 0.12;
-    r.heading = startHeading; r.speed = 0; r.gateIndex = 1; r.lap = 1;
-    r.finished = false; r.finishTime = null; r.targetX = null; r.targetZ = null; r.lastUpdate = 0;
+    r.s = i < 2 ? 7 : 3.5;
+    r.lane = i % 2 === 0 ? -1 : 1;
+    r.lateral = LANES[r.lane + 1];
+    r.laneTimer = 2 + i;
+    r.jumpY = 0; r.vy = 0;
+    r.speed = 0; r.finished = false; r.finishTime = null;
+    r.targetX = null; r.targetZ = null; r.lastUpdate = 0;
+    const pt = routePoint(r.s, r.lateral);
+    r.pos.set(pt.x, groundY(pt.x, pt.z) + 0.12, pt.z);
+    r.heading = pt.heading;
     r.group.visible = true;
     r.group.position.copy(r.pos); r.group.rotation.y = r.heading;
   });
@@ -2841,76 +2686,53 @@ function resetRace() {
   updateHud();
 }
 
-function racerProgress(r) {
-  if (r.finished) return RACE_LAPS * TRACK_GATES.length + 1;
-  const gate = TRACK_GATES[r.gateIndex];
-  const prev = TRACK_GATES[(r.gateIndex + TRACK_GATES.length - 1) % TRACK_GATES.length];
-  const segLen = Math.max(1, Math.hypot(gate.x - prev.x, gate.z - prev.z));
-  const dist = Math.hypot(gate.x - r.pos.x, gate.z - r.pos.z);
-  const frac = clamp(1 - dist / segLen, 0, 1);
-  return (r.lap - 1) * TRACK_GATES.length + ((r.gateIndex - 1 + TRACK_GATES.length) % TRACK_GATES.length) + frac;
-}
-function playerProgress() {
-  if (race.finished) return RACE_LAPS * TRACK_GATES.length + 1;
-  const gate = TRACK_GATES[race.gateIndex];
-  const prev = TRACK_GATES[(race.gateIndex + TRACK_GATES.length - 1) % TRACK_GATES.length];
-  const segLen = Math.max(1, Math.hypot(gate.x - prev.x, gate.z - prev.z));
-  const dist = Math.hypot(gate.x - player.pos.x, gate.z - player.pos.z);
-  const frac = clamp(1 - dist / segLen, 0, 1);
-  return (race.lap - 1) * TRACK_GATES.length + ((race.gateIndex - 1 + TRACK_GATES.length) % TRACK_GATES.length) + frac;
-}
-function advanceRacerGate(r) {
-  // Gate sequence per lap is 1..13 then 0: crossing Start/Finish (gate 0)
-  // completes the lap, so the finish is at the checkered line.
-  const crossed = r.gateIndex;
-  r.gateIndex = (r.gateIndex + 1) % TRACK_GATES.length;
-  if (crossed === 0) {
-    r.lap++;
-    if (r.lap > RACE_LAPS && !r.finished) {
-      r.finished = true;
-      r.finishTime = race.raceTime;
-    }
-  }
-}
+function racerProgress(r) { return r.finished ? routeLength + 1 : (r.s ?? 0); }
+
+function playerProgress() { return race.finished ? routeLength + 1 : player.s; }
+
+function advanceRacerGate(r) { /* Linear run: no gates to advance. */ }
+
 
 function updateRacers(dt) {
   for (const r of racers) {
     if (r.kind === 'remote') {
-      // Smooth interpolation toward the last received state (10 Hz).
       if (r.targetX !== null) {
         const k = 1 - Math.pow(0.002, dt);
         r.pos.x = lerp(r.pos.x, r.targetX, k);
         r.pos.z = lerp(r.pos.z, r.targetZ, k);
         r.heading = angleLerp(r.heading, r.targetHeading, 1 - Math.pow(0.01, dt));
-        r.pos.y = groundY(r.pos.x, r.pos.z) + 0.12;
+        r.pos.y = groundY(r.pos.x, r.pos.z) + 0.12 + (r.jumpY || 0);
       }
     } else if (race.phase === 'racing' && !r.finished) {
-      const gate = TRACK_GATES[r.gateIndex];
-      const dx = gate.x - r.pos.x, dz = gate.z - r.pos.z;
-      const dist = Math.hypot(dx, dz);
-      // Gentle rubber-banding: a rival more than a gate ahead eases off,
-      // one more than a gate behind pushes harder. Overtaking still matters.
-      const myProg = racerProgress(r);
-      const pProg = playerProgress();
-      let target = r.baseSpeed * currentTrack.aiScale;
-      if (myProg - pProg > 1.2) target *= 0.88;
-      else if (pProg - myProg > 1.2) target *= 1.12;
-      if (GUST_ZONES.some((z) => Math.hypot(r.pos.x - z.x, r.pos.z - z.z) < z.r)) target += 5;
+      // AI rivals run the same linear route. Gentle rubber-banding by
+      // distance: far ahead eases off, far behind pushes harder.
+      let target = (currentTrack.baseSpeed + 2.5) * currentTrack.aiScale * (r.baseSpeed / 19.6);
+      const gap = r.s - player.s;
+      if (gap > 55) target *= 0.9;
+      else if (gap < -55) target *= 1.1;
       r.speed = lerp(r.speed, target, 1 - Math.pow(0.05, dt));
-      const desired = Math.atan2(dx, dz) + Math.sin(state.time * 0.7 + r.wobble) * 0.05;
-      r.heading = angleLerp(r.heading, desired, 1 - Math.pow(0.02, dt));
-      r.pos.x += Math.sin(r.heading) * r.speed * dt;
-      r.pos.z += Math.cos(r.heading) * r.speed * dt;
-      r.pos.y = groundY(r.pos.x, r.pos.z) + 0.12;
-      if (dist < GATE_RADIUS) advanceRacerGate(r);
-      // Soft push apart from the player so rivals feel solid.
-      const pd = Math.hypot(player.pos.x - r.pos.x, player.pos.z - r.pos.z);
-      if (pd < 2.6 && pd > 0.01) {
-        const push = (2.6 - pd) * 0.5;
-        const nx = (player.pos.x - r.pos.x) / pd, nz = (player.pos.z - r.pos.z) / pd;
-        player.pos.x += nx * push; player.pos.z += nz * push;
-        r.pos.x -= nx * push; r.pos.z -= nz * push;
+      r.s += r.speed * dt;
+      r.laneTimer -= dt;
+      if (r.laneTimer <= 0) {
+        r.laneTimer = rand(2.2, 4.5);
+        r.lane = clamp(r.lane + (Math.random() < 0.5 ? -1 : 1), -1, 1);
       }
+      r.lateral = lerp(r.lateral, LANES[r.lane + 1], 1 - Math.pow(0.001, dt));
+      if (r.jumpY > 0 || r.vy > 0) {
+        r.vy -= 26 * dt;
+        r.jumpY = Math.max(0, r.jumpY + r.vy * dt);
+        if (r.jumpY === 0) r.vy = 0;
+      } else if (Math.random() < dt * 0.08) {
+        r.vy = 9.5; r.jumpY = 0.01;
+      }
+      if (r.s >= routeLength - 12) {
+        r.s = routeLength - 12;
+        r.finished = true;
+        r.finishTime = race.raceTime;
+      }
+      const pt = routePoint(r.s, r.lateral);
+      r.pos.set(pt.x, groundY(pt.x, pt.z) + 0.12 + r.jumpY, pt.z);
+      r.heading = pt.heading;
     }
     r.group.position.copy(r.pos);
     r.group.rotation.y = r.heading;
@@ -2923,6 +2745,13 @@ function updateCountdownHud() {
   el.textContent = n > 0 ? String(n) : 'GO!';
 }
 
+
+const TUTORIAL_HINTS = [
+  { s: 16, text: '<strong>You run on your own.</strong> Change lane left or right to dodge.' },
+  { s: 72, text: '<strong>Jump</strong> barriers, sand pits and enemies.' },
+  { s: 132, text: '<strong>Hold boost.</strong> Boosting smashes through enemies.' },
+  { s: 192, text: '<strong>Gold shards refill boost.</strong> Land on enemies to bounce off them.' },
+];
 function updateRace(dt) {
   if (race.phase === 'countdown') {
     race.countdownT -= dt;
@@ -2935,48 +2764,20 @@ function updateRace(dt) {
     if (race.countdownT <= 0) {
       race.phase = 'racing';
       race.raceTime = 0;
-      race.lapStart = 0;
       $('countdown').classList.add('hidden');
-      showToast('<strong>GO!</strong> Follow the gold gates.', 2);
+      showToast('<strong>GO!</strong> Run to the finish line.', 2);
       audio.go();
     }
     return;
   }
   if (race.phase !== 'racing') return;
   race.raceTime += dt;
-  const gate = TRACK_GATES[race.gateIndex];
-  const dist = Math.hypot(player.pos.x - gate.x, player.pos.z - gate.z);
-  if (dist < GATE_RADIUS) {
-    // Crossing Start/Finish (gate 0) completes the lap; the gate sequence
-    // per lap is 1..13 then 0, so the finish is at the checkered line.
-    const crossed = race.gateIndex;
-    race.gateIndex = (race.gateIndex + 1) % TRACK_GATES.length;
-    if (crossed === 0) {
-      const lapTime = race.raceTime - race.lapStart;
-      race.lapTimes.push(lapTime);
-      if (!race.bestLap || lapTime < race.bestLap) race.bestLap = lapTime;
-      race.lapStart = race.raceTime;
-      audio.gate();
-      if (race.lap >= RACE_LAPS) { finishRace(); return; }
-      race.lap++;
-      showToast(`<strong>Lap ${race.lap} of ${RACE_LAPS}.</strong> Last lap ${formatTime(lapTime)}.`, 3.5);
-    } else {
-      audio.gate();
-      showToast(`<strong>Gate ${race.gateIndex + 1} of ${TRACK_GATES.length}:</strong> ${TRACK_GATES[race.gateIndex].name}`, 2);
-    }
+  if (currentTrack.level === 0 && race.hintIndex < TUTORIAL_HINTS.length
+      && player.s >= TUTORIAL_HINTS[race.hintIndex].s) {
+    showToast(TUTORIAL_HINTS[race.hintIndex].text, 3.6);
+    race.hintIndex++;
   }
-  // Wrong way: heading away from the next gate while moving.
-  const toGateX = gate.x - player.pos.x, toGateZ = gate.z - player.pos.z;
-  const toLen = Math.hypot(toGateX, toGateZ) || 1;
-  const dot = Math.sin(player.heading) * (toGateX / toLen) + Math.cos(player.heading) * (toGateZ / toLen);
-  if (player.speed > 6 && dot < -0.35) {
-    race.wrongWayT += dt;
-    if (race.wrongWayT > 1.2) race.wrongWay = true;
-  } else {
-    race.wrongWayT = 0;
-    race.wrongWay = false;
-  }
-  $('wrong-way').classList.toggle('hidden', !race.wrongWay);
+  if (player.s >= routeLength - 12) { finishRace(); return; }
   race.position = 1 + racers.filter((r) => racerProgress(r) > playerProgress()).length;
   updateHud();
 }
@@ -3023,8 +2824,12 @@ function finishRace() {
     if (showNext) nextButton.textContent = `Next: ${next.level === 0 ? next.name : `Level ${next.level}: ${next.name}`}`;
   }
   $('finish-title').textContent = rank === 1 ? `You win ${currentTrack.name}!` : `Finished ${ordinal(rank)} of ${entries.length}`;
-  $('finish-time').textContent = `Total time ${formatTime(race.finishTime)} · Best lap ${race.bestLap ? formatTime(race.bestLap) : '--'}`;
-  $('finish-laps').textContent = `Laps: ${race.lapTimes.map((t) => formatTime(t)).join(' · ')}`;
+  const par = routeLength / (currentTrack.baseSpeed + 4);
+  const score = player.shards * 100 + player.defeats * 250 + Math.max(0, Math.round((par - race.finishTime) * 40));
+  const grade = race.finishTime <= par * 0.92 && player.defeats >= 2 ? 'S' : race.finishTime <= par ? 'A' : race.finishTime <= par * 1.18 ? 'B' : 'C';
+  race.score = score; race.grade = grade;
+  $('finish-time').textContent = `Time ${formatTime(race.finishTime)} · Rank ${ordinal(rank)} · Grade ${grade}`;
+  $('finish-laps').textContent = `Score ${score} · ${player.shards} sun shards · ${player.defeats} enemies defeated · ${Math.round(routeLength)} m run`;
   $('finish-standings').innerHTML = entries.map((e, i) => `<div class="standing-row${e.isPlayer ? ' you' : ''}"><span>${i + 1}. ${e.name}</span><span>${e.time !== null ? formatTime(e.time) : 'racing…'}</span></div>`).join('');
   $('finish-screen').classList.remove('hidden');
   $('finish-restart-button').textContent = multiplayer?.connected
@@ -3065,12 +2870,12 @@ function updateLobbyUI(players, isHost) {
 function wireMultiplayer() {
   multiplayer = initMultiplayer({
     getName: () => ($('mp-name').value || '').trim() || 'Wanderer',
-    getLocalState: () => ({ x: player.pos.x, z: player.pos.z, heading: player.heading, speed: player.speed, gate: race.gateIndex, lap: race.lap, finished: race.finished, finishTime: race.finishTime }),
+    getLocalState: () => ({ x: player.pos.x, z: player.pos.z, heading: player.heading, speed: player.speed, s: player.s, lane: player.lane, jumpY: player.jumpY, finished: race.finished, finishTime: race.finishTime }),
     onRemoteState: (id, s) => {
       const r = racers.find((rr) => rr.peerId === id);
       if (!r) return;
       r.targetX = s.x; r.targetZ = s.z; r.targetHeading = s.heading;
-      r.speed = s.speed; r.gateIndex = s.gate; r.lap = s.lap;
+      r.speed = s.speed; r.s = s.s ?? r.s; r.lane = s.lane ?? r.lane; r.jumpY = s.jumpY || 0;
       if (s.finished && !r.finished) { r.finished = true; r.finishTime = s.finishTime; }
       r.lastUpdate = performance.now();
     },
@@ -3212,7 +3017,7 @@ function wireTrackSelect() {
     select.addEventListener('change', () => {
       selectTrack(select.value);
       lobby?.refreshName();
-      showToast(`<strong>${currentTrack.name}</strong> · ${currentTrack.terrain} · ${TRACK_GATES.length} gates · ${RACE_LAPS} laps.`, 2.5);
+      showToast(`<strong>${currentTrack.name}</strong> · ${currentTrack.terrain} · ${Math.round(routeLength)} m straight run.`, 2.5);
     });
   }
 }
@@ -3227,6 +3032,7 @@ function init() {
   createPlayer();
   resizeRenderer();
   makeObjectiveMarker();
+  buildRoute();
   createBurrowers();
   createBuzzards();
   createTornadoes();
@@ -3269,6 +3075,8 @@ function init() {
     burrowers, buzzards, cacti, tornadoes, projectiles, colliders,
     worldRadius: WORLD_RADIUS, places: PLACES,
     startGame, restartGame, gustDash, resetRace, finishRace, racerProgress, playerProgress,
+    laneChange, playerJump, playerSlam, sampleRoute, getRouteLength: () => routeLength,
+    getRoute: () => ({ length: routeLength, points: currentTrack.route, samples: routeSamples.length, linear: true, laps: 0 }),
     tracks: TRACKS, levels: LEVELS, selectTrack, getTrack: () => currentTrack, getObstacles: () => trackObstacles, lobby: null,
     showZone, getZone: () => currentZone, renderLevels,
     getUnlockedLevel: () => unlockedLevel,

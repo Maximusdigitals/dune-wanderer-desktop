@@ -296,3 +296,7 @@ button { font: inherit; }
   .home-actions { grid-template-columns: 1fr 1fr; max-width: 560px; margin: 14px 0 4px; }
   .home-button { padding: 14px 18px; font-size: 16px; }
 }
+
+/* Boost meter under the speed card. */
+#boost-meter { margin-top: 6px; height: 8px; border-radius: 999px; background: rgba(255,248,232,0.18); border: 1px solid rgba(255,224,166,0.35); overflow: hidden; }
+#boost-meter-fill { height: 100%; width: 50%; border-radius: 999px; background: linear-gradient(90deg, #35e0ff, #ffd166); transition: width 90ms linear; }

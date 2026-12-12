@@ -1,5 +1,5 @@
 // Two-client headless multiplayer check: host creates a room, a guest
-// joins with the code, both race, positions sync both ways, lap/finish
+// joins with the code, both race, positions and distance sync both ways, finish
 // sync, and a dropout hands the slot back to AI.
 //
 // Depends on the free PeerJS cloud (0.peerjs.com) being reachable from
@@ -242,7 +242,7 @@ const sync = await Promise.all([
     const remote = g.racers.find((r) => r.kind === 'remote');
     return {
       myPos: g.player.pos.toArray(),
-      remote: remote ? { name: remote.name, pos: remote.pos.toArray(), target: [remote.targetX, remote.targetZ], gate: remote.gateIndex, lap: remote.lap, lastUpdateAgo: performance.now() - remote.lastUpdate } : null,
+      remote: remote ? { name: remote.name, pos: remote.pos.toArray(), target: [remote.targetX, remote.targetZ], s: remote.s, lane: remote.lane, lastUpdateAgo: performance.now() - remote.lastUpdate } : null,
     };
   }),
   guest.evaluate(() => {
@@ -250,7 +250,7 @@ const sync = await Promise.all([
     const remote = g.racers.find((r) => r.kind === 'remote');
     return {
       myPos: g.player.pos.toArray(),
-      remote: remote ? { name: remote.name, pos: remote.pos.toArray(), target: [remote.targetX, remote.targetZ], gate: remote.gateIndex, lap: remote.lap, lastUpdateAgo: performance.now() - remote.lastUpdate } : null,
+      remote: remote ? { name: remote.name, pos: remote.pos.toArray(), target: [remote.targetX, remote.targetZ], s: remote.s, lane: remote.lane, lastUpdateAgo: performance.now() - remote.lastUpdate } : null,
     };
   }),
 ]);
@@ -258,16 +258,13 @@ results.sync = sync;
 await host.keyboard.up('KeyW');
 await guest.keyboard.up('KeyW');
 
-// Lap/finish sync: both teleport to the last gate on lap 3.
+// Finish sync: both jump to just before the finish line and cross it.
 for (const page of [host, guest]) {
   await page.evaluate(() => {
     const g = window.__DUNE_WANDERER__;
-    g.race.lap = 3;
-    g.race.gateIndex = g.gates.length - 1;
-    const gate = g.gates[g.gates.length - 1];
-    g.player.pos.set(gate.x, 8, gate.z);
-    g.player.speed = 0;
-    g.simulate(0.5);
+    g.player.s = g.getRouteLength() - 20;
+    g.player.speed = 24;
+    g.simulate(1);
   });
 }
 await host.waitForTimeout(1500);

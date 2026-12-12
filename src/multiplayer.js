@@ -116,7 +116,7 @@ export function initMultiplayer(api) {
       });
       peer.on('connection', (conn) => {
         if (conn.label !== LABEL) return;
-        // Mid-race joins are refused: a late joiner would start a lap down.
+        // Mid-race joins are refused: a late joiner would start far behind.
         if (api.raceStarted?.()) {
           conn.on('open', () => {
             try { conn.send({ t: 'rejected', reason: 'Race already started — wait for the next one.' }); } catch { /* gone */ }

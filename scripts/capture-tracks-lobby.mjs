@@ -38,7 +38,7 @@ await page.evaluate(() => {
   g.lobby._setTransportForTest({ send: () => {} });
   g.lobby._inject('dune-wanderer/lobby/presence/aaa111', { id: 'aaa111', name: 'Zainab', track: 'oasis-loop', status: 'online' });
   g.lobby._inject('dune-wanderer/lobby/presence/bbb222', { id: 'bbb222', name: 'Tunde', track: 'storm-grand-prix', status: 'online' });
-  g.lobby._inject(`dune-wanderer/lobby/req/${g.lobby.myId}`, { type: 'request', reqId: 'cap1', fromId: 'aaa111', fromName: 'Zainab', code: 'WXYZ', track: 'cave-crown' });
+  g.lobby._inject(`dune-wanderer/lobby/req/${g.lobby.myId}`, { type: 'request', reqId: 'cap1', fromId: 'aaa111', fromName: 'Zainab', code: 'WXYZ', track: 'cave-and-crown' });
   document.getElementById('online-box').scrollIntoView();
 });
 await page.waitForTimeout(500);
@@ -47,7 +47,7 @@ await snap(); await snap();
 await page.evaluate(() => document.getElementById('match-decline').click());
 
 // Each track: select, start, sail toward first obstacles.
-for (const trackId of ['oasis-loop', 'cave-crown', 'storm-grand-prix']) {
+for (const trackId of ['oasis-loop', 'cave-and-crown', 'storm-grand-prix']) {
   await page.evaluate((id) => {
     const g = window.__DUNE_WANDERER__;
     document.getElementById('start-screen').classList.remove('hidden');
