@@ -5,46 +5,30 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#79c7e8" />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23ffd166'/%3E%3Cpath d='M32 8 L32 48 L52 48 Z' fill='%2315917b'/%3E%3Cpath d='M12 52 Q32 42 52 52 L52 58 L12 58 Z' fill='%238a542f'/%3E%3C/svg%3E" />
-    <title>Dune Wanderer</title>
-    <script type="module" crossorigin src="./assets/index-CBNLysHU.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-C6gdKSuW.css">
+    <title>Dune Wanderer — Desert Racing</title>
+    <script type="module" crossorigin src="./assets/index-BWtfg6pY.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-CaxM6F4u.css">
   </head>
   <body>
     <main id="game-shell">
       <div id="game-canvas" aria-label="Dune Wanderer game canvas"></div>
       <div id="sun-glare"></div>
       <div id="damage-flash"></div>
-      <div id="crosshair" class="hidden"><span></span></div>
 
       <section id="hud" class="hidden" aria-live="polite">
-        <div id="player-card" class="panel">
-          <div class="player-row">
-            <div>
-              <div id="player-name">The Dune Wanderer</div>
-              <div id="player-level">Level 1 · 0 XP</div>
-            </div>
-            <div id="score">0</div>
-          </div>
-          <div class="bar-label"><span>Hull &amp; health</span><span id="health-text">100 / 100</span></div>
-          <div class="bar health"><div id="health-fill"></div></div>
-          <div class="bar-label"><span>Water carried</span><span id="water-text">0%</span></div>
-          <div class="bar water"><div id="water-fill"></div></div>
-          <div class="bar xp"><div id="xp-fill"></div></div>
-          <div id="stat-row" aria-label="Character stats"><span>Sail <strong id="stat-sail">24</strong></span><span>Handling <strong id="stat-handling">100%</strong></span><span>Weapon <strong id="stat-weapon">30</strong></span><span>Water cap <strong id="stat-water-cap">100</strong></span></div>
-          <div id="ammo-row">
-            <span>● Stones <strong id="stone-count">18</strong></span>
-            <span>◆ Fire pots <strong id="fire-count">4</strong></span>
-          </div>
+        <div id="race-card" class="panel">
+          <div class="race-row"><span id="race-lap">Lap 1 / 3</span><span id="race-position">1st / 5</span></div>
+          <div id="race-time">0:00.0</div>
+          <div class="race-sub"><span>Best lap <strong id="race-best">--:--.-</strong></span></div>
+          <div id="standings"></div>
         </div>
 
         <div id="compass" class="panel"><div id="compass-track"></div><div id="compass-center"></div></div>
 
-        <aside id="quest-log" class="panel hidden" aria-label="Quest log and character sheet"><div class="quest-log-head"><div><div class="eyebrow gold">Character sheet</div><h2>Quest Log</h2></div><span class="key">Q</span></div><div id="quest-log-stats"></div><h3>Main quest</h3><div id="quest-log-main"></div><h3>Side missions</h3><div id="quest-log-side"></div><h3>Relics</h3><div id="quest-log-relics"></div></aside>
-        <aside id="quest-card" class="panel">
-          <div class="eyebrow">Water mission</div>
-          <h2 id="quest-title">The First Fetch</h2>
-          <p id="quest-text">Sail to Sun Oasis and fetch water.</p>
-          <div id="quest-progress"></div>
+        <aside id="gate-card" class="panel">
+          <div class="eyebrow">Next gate</div>
+          <h2 id="race-next-gate">Start / Finish</h2>
+          <div id="race-gate-count">Gate 1 / 14</div>
         </aside>
 
         <div id="speed-card" class="panel">
@@ -53,38 +37,66 @@
           <div id="air-label">On the sand</div>
         </div>
 
-        <div id="mimic-card" class="panel hidden">
-          <div class="eyebrow danger">Giant Sandworm</div>
-          <div class="bar mimic"><div id="mimic-fill"></div></div>
-        </div>
-
         <canvas id="minimap" width="184" height="184" aria-label="Desert minimap"></canvas>
         <div id="location-label"></div>
-        <div id="interact-prompt" class="hidden"><span class="key">E</span><span id="interact-text">Fetch water</span></div>
+        <div id="countdown" class="hidden">3</div>
+        <div id="wrong-way" class="hidden">WRONG WAY — TURN AROUND</div>
         <div id="toast" class="hidden"></div>
-        <div id="controls-hint"><b>Click</b> lock mouse &nbsp; <b>Hold</b> rapid fire &nbsp; <b>Mouse</b> look &nbsp; <b>W</b> sail &nbsp; <b>A/D</b> pull rope to turn &nbsp; <b>E</b> interact &nbsp; <b>Q</b> quest log</div>
-        <div id="enemy-bars"></div>
-        <div id="damage-numbers"></div>
+        <div id="controls-hint"><b>W</b> sail &nbsp; <b>A/D</b> steer &nbsp; <b>S</b> brake &nbsp; <b>Shift</b> boost &nbsp; <b>Mouse</b> look</div>
       </section>
 
       <section id="start-screen" class="overlay">
         <div class="start-copy">
-          <div class="eyebrow gold">First-person desert action RPG</div>
+          <div class="eyebrow gold">First-person desert racing</div>
           <h1>DUNE<br />WANDERER</h1>
-          <p class="tagline">You are the wanderer. See the dunes through his eyes, pull the ropes to turn the sail, and fire the catapult from your own hands.</p>
-          <button id="start-button" class="primary-button">Catch the wind</button>
-          <p class="start-note">First quest: follow the gold marker to Sun Oasis. Click to lock the mouse, hold W to sail, pull A or D to turn, E to fetch.</p>
+          <p class="tagline">You are the wanderer. See the dunes through his eyes, pull the ropes to turn the sail, and race three dune tracks full of ramps, slaloms and boost pads.</p>
+          <div id="track-select" role="group" aria-label="Choose a track">
+            <button class="track-card selected" type="button" data-track="oasis-loop" aria-pressed="true"><strong>Oasis Loop</strong><span>Easy · 6 gates · wide turns · ramps</span></button>
+            <button class="track-card" type="button" data-track="cave-crown" aria-pressed="false"><strong>Cave and Crown</strong><span>Technical · 10 gates · slaloms · narrow posts</span></button>
+            <button class="track-card" type="button" data-track="storm-grand-prix" aria-pressed="false"><strong>Storm Grand Prix</strong><span>Hard · 14 gates · tight · dense obstacles</span></button>
+          </div>
+          <p id="track-note" class="start-note"></p>
+          <button id="start-button" class="primary-button">Race solo</button>
+          <p class="start-note">First across the line wins. Hit ramps and boost pads, thread the slaloms, dodge tornadoes and sand maws. Hazards slow you, never end the race.</p>
+          <div id="mp-panel" class="panel">
+            <div class="eyebrow gold">Race online — free, no account</div>
+            <h2>Race a real player</h2>
+            <p class="mp-note">Peer-to-peer through the free PeerJS cloud. One player creates a room, the other joins with the 4-letter code. AI rivals fill any empty slots.</p>
+            <label class="mp-field">Your name <input id="mp-name" type="text" maxlength="14" placeholder="Wanderer" autocomplete="off" /></label>
+            <div class="mp-row">
+              <button id="mp-create" class="primary-button" type="button">Create room</button>
+              <input id="mp-code" type="text" maxlength="4" placeholder="CODE" autocomplete="off" />
+              <button id="mp-join" class="secondary-button" type="button">Join</button>
+            </div>
+            <div id="online-box">
+              <div class="eyebrow gold">Who is online now</div>
+              <div id="online-status">Connecting to the free online lobby…</div>
+              <div id="online-list"></div>
+              <button id="online-request-all" class="secondary-button" type="button">Request match with everyone online</button>
+              <div id="match-request" class="hidden">
+                <p id="match-request-text"></p>
+                <div class="mp-row">
+                  <button id="match-accept" class="primary-button" type="button">Accept race</button>
+                  <button id="match-decline" class="secondary-button" type="button">Decline</button>
+                </div>
+              </div>
+              <p class="mp-note">The online list uses a free public lobby (HiveMQ/EMQX public brokers). Names are public, no accounts. If it is down, solo and room codes still work.</p>
+            </div>
+            <div id="mp-status">Solo race works offline. Online needs the free lobby server.</div>
+            <div id="mp-lobby"></div>
+            <button id="mp-start" class="primary-button hidden" type="button">Start race (everyone)</button>
+            <button id="mp-leave" class="secondary-button hidden" type="button">Leave room</button>
+          </div>
         </div>
         <div class="controls-card panel">
           <h2>Controls</h2>
           <div class="controls-grid">
             <span><b>W</b> Hold to sail faster</span><span><b>A / D</b> Pull the rope, turn the sail</span>
-            <span><b>S</b> Brake</span><span><b>Mouse</b> Look around, aim the catapult</span>
-            <span><b>Click / hold</b> Rapid straight stones</span><span><b>Right click / hold</b> Fire pot</span>
-            <span><b>Shift</b> Gust dash</span><span><b>E</b> Fetch / deliver</span>
-            <span><b>Q</b> Quest log and stats</span><span><b>Esc</b> Pause</span><span><b>M</b> Mute</span>
+            <span><b>S</b> Brake</span><span><b>Mouse</b> Look around</span>
+            <span><b>Shift</b> Boost (gust dash)</span><span><b>R</b> Restart after finishing</span>
+            <span><b>Esc</b> Pause</span><span><b>M</b> Mute</span>
           </div>
-          <div class="warning">Slow down near water to fetch it. If the pool grows teeth, run.</div>
+          <div class="warning">Pass every gold gate in order. Wrong way shows a warning — turn back, the gate stays open until you pass it. Hazards slow you down, they never end the race.</div>
         </div>
       </section>
 
@@ -92,41 +104,20 @@
         <div class="menu-card panel">
           <div class="eyebrow gold">Paused</div>
           <h2>The wind waits</h2>
-          <p>Resume the crossing, or restart the water mission.</p>
+          <p>Resume the race, or restart from the line.</p>
           <button id="resume-button" class="primary-button">Resume</button>
           <button id="restart-button" class="secondary-button">Restart</button>
-          <div class="mini-controls">A/D pull the rope to turn · W boost · S brake · Mouse look · Click or hold fire · Shift gust dash · E interact · Q quest log</div>
+          <div class="mini-controls">A/D pull the rope to turn · W sail · S brake · Shift boost · Mouse look</div>
         </div>
       </section>
 
-      <section id="level-screen" class="overlay menu-overlay hidden">
-        <div class="menu-card panel level-card">
-          <div class="eyebrow gold">Level up</div>
-          <h2>Choose a desert gift</h2>
-          <div class="choice-grid">
-            <button class="choice" data-choice="sail"><span>1</span><strong>Broader Sail</strong><small id="choice-sail-text">Sail speed and handling up</small></button>
-            <button class="choice" data-choice="hull"><span>2</span><strong>Ironwood Board</strong><small id="choice-hull-text">Health, handling, and water capacity up</small></button>
-            <button class="choice" data-choice="catapult"><span>3</span><strong>Heavy Counterweight</strong><small id="choice-weapon-text">Weapon damage up</small></button>
-          </div>
-        </div>
-      </section>
-
-      <section id="death-screen" class="overlay menu-overlay hidden">
+      <section id="finish-screen" class="overlay menu-overlay hidden">
         <div class="menu-card panel">
-          <div class="eyebrow gold">Swallowed by the desert</div>
-          <h2>The dunes keep you</h2>
-          <p>You wake at camp with your quest progress intact, but the water is gone.</p>
-          <button id="respawn-button" class="primary-button">Sail again</button>
-        </div>
-      </section>
-
-      <section id="complete-screen" class="overlay menu-overlay hidden">
-        <div class="menu-card panel">
-          <div class="eyebrow gold">Mission complete</div>
-          <h2>The camp drinks tonight</h2>
-          <p id="complete-reward"></p><p id="complete-stats"></p>
-          <button id="continue-button" class="primary-button">Keep roaming</button>
-          <button id="complete-restart-button" class="secondary-button">Restart mission</button>
+          <div class="eyebrow gold">Race finished</div>
+          <h2 id="finish-title">Finished!</h2>
+          <p id="finish-time"></p><p id="finish-laps"></p>
+          <div id="finish-standings"></div>
+          <button id="finish-restart-button" class="primary-button">Race again</button>
         </div>
       </section>
     </main>
