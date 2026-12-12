@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import './style.css';
 import { initMultiplayer } from './multiplayer.js';
 import { initLobby } from './lobby.js';
+import { AUDIO_CLIPS } from './audio-data.js';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
@@ -662,54 +663,129 @@ const buzzards = [];
 const tornadoes = [];
 let objectiveMarker = null;
 
+// Genuine recorded sound: CC0 field recordings and Kenney CC0 packs,
+// embedded as base64 MP3 in src/audio-data.js (sources credited there
+// and in the README). No oscillator beeps, no generated noise. Wind
+// and sand-spray are real desert-wind recordings looped under the race,
+// mixed by speed; event clips are real gusts, splashes, thuds and
+// musical hits. A compressor on the master bus keeps the mix clean.
 const audio = {
-  ctx: null, master: null,
+  ctx: null, master: null, buffers: {}, loaded: [], errors: [],
+  loops: {}, lastPlayed: {}, playCounts: {}, splashCd: 0, tornadoCd: 0,
   init() {
     if (this.ctx) { this.ctx.resume(); return; }
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
     this.ctx = new AudioCtx();
+    const comp = this.ctx.createDynamicsCompressor();
+    comp.threshold.value = -18; comp.knee.value = 24; comp.ratio.value = 8;
+    comp.attack.value = 0.004; comp.release.value = 0.24;
+    comp.connect(this.ctx.destination);
     this.master = this.ctx.createGain();
-    this.master.gain.value = state.muted ? 0 : 0.4;
-    this.master.connect(this.ctx.destination);
-    const buffer = this.ctx.createBuffer(1, this.ctx.sampleRate * 2, this.ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * 0.32;
-    const wind = this.ctx.createBufferSource(); wind.buffer = buffer; wind.loop = true;
-    const filter = this.ctx.createBiquadFilter(); filter.type = 'bandpass'; filter.frequency.value = 620; filter.Q.value = 0.55;
-    const gain = this.ctx.createGain(); gain.gain.value = 0.045;
-    wind.connect(filter).connect(gain).connect(this.master);
-    wind.start();
+    this.master.gain.value = state.muted ? 0 : 0.9;
+    this.master.connect(comp);
+    for (const [name, b64] of Object.entries(AUDIO_CLIPS)) {
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      this.ctx.decodeAudioData(bytes.buffer).then((buffer) => {
+        this.buffers[name] = buffer;
+        this.loaded.push(name);
+        if (name === 'wind' || name === 'sand') this.startLoop(name);
+      }).catch(() => { this.errors.push(name); });
+    }
   },
-  tone(freq, dur = 0.15, type = 'sine', volume = 0.14, slide = 0) {
-    if (!this.ctx || state.muted) return;
+  startLoop(name) {
+    if (this.loops[name] || !this.buffers[name]) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.buffers[name];
+    src.loop = true;
+    // Trim MP3 encoder padding so the crossfaded loop stays seamless.
+    src.loopStart = 0.06;
+    src.loopEnd = Math.max(0.5, this.buffers[name].duration - 0.06);
+    const gain = this.ctx.createGain();
+    gain.gain.value = 0;
+    src.connect(gain).connect(this.master);
+    src.start();
+    this.loops[name] = { src, gain };
+  },
+  play(name, volume = 1, rate = 1) {
+    this.lastPlayed[name] = performance.now();
+    this.playCounts[name] = (this.playCounts[name] || 0) + 1;
+    if (!this.ctx || state.muted || !this.buffers[name]) return false;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.buffers[name];
+    src.playbackRate.value = rate;
+    const gain = this.ctx.createGain();
+    gain.gain.value = volume;
+    src.connect(gain).connect(this.master);
+    src.start();
+    return true;
+  },
+  // Speed-linked mix, called every frame: desert wind under everything,
+  // sand spray rising with board speed and steering load, tornado roar
+  // swelling as one gets close, oasis splash when skimming the water.
+  update(dt) {
+    if (!this.ctx) return;
     const t = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator(), gain = this.ctx.createGain();
-    osc.type = type; osc.frequency.setValueAtTime(freq, t);
-    if (slide) osc.frequency.exponentialRampToValueAtTime(Math.max(28, freq + slide), t + dur);
-    gain.gain.setValueAtTime(volume, t);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    osc.connect(gain).connect(this.master);
-    osc.start(t); osc.stop(t + dur + 0.02);
+    const speedFrac = clamp(Math.abs(player.speed) / 26, 0, 1);
+    const playing = state.mode === 'playing' || state.mode === 'finished';
+    if (this.loops.wind) {
+      const target = playing ? 0.1 + speedFrac * 0.34 + state.gust * 0.08 : 0.05;
+      this.loops.wind.gain.gain.setTargetAtTime(target, t, 0.35);
+      this.loops.wind.src.playbackRate.setTargetAtTime(0.92 + speedFrac * 0.22, t, 0.5);
+    }
+    if (this.loops.sand) {
+      const steerLoad = Math.abs(player.steer) * speedFrac * 0.16;
+      const target = playing && !player.airborne ? speedFrac * speedFrac * 0.4 + steerLoad : 0;
+      this.loops.sand.gain.gain.setTargetAtTime(target, t, 0.18);
+    }
+    this.splashCd = Math.max(0, this.splashCd - dt);
+    this.tornadoCd = Math.max(0, this.tornadoCd - dt);
+    if (state.mode !== 'playing' || race.phase !== 'racing') return;
+    if (this.splashCd <= 0 && Math.abs(player.speed) > 7 && !player.airborne) {
+      for (const oasis of OASES) {
+        if (oasis.trap) continue;
+        if (Math.hypot(player.pos.x - oasis.place.x, player.pos.z - oasis.place.z) < oasis.place.r * 0.72) {
+          this.play('splash', 0.5);
+          this.splashCd = 2.8;
+          break;
+        }
+      }
+    }
+    if (this.tornadoCd <= 0) {
+      let nearest = Infinity;
+      for (const tornado of tornadoes) nearest = Math.min(nearest, Math.hypot(player.pos.x - tornado.pos.x, player.pos.z - tornado.pos.z));
+      if (nearest < 26) {
+        this.play('tornado', clamp(1.15 - nearest / 26, 0.25, 1));
+        this.tornadoCd = 5.2;
+      }
+    }
   },
-  noise(dur = 0.14, volume = 0.12, freq = 900) {
-    if (!this.ctx || state.muted) return;
-    const t = this.ctx.currentTime;
-    const buffer = this.ctx.createBuffer(1, this.ctx.sampleRate * dur, this.ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / data.length);
-    const src = this.ctx.createBufferSource(); src.buffer = buffer;
-    const filter = this.ctx.createBiquadFilter(); filter.type = 'bandpass'; filter.frequency.value = freq;
-    const gain = this.ctx.createGain(); gain.gain.value = volume;
-    src.connect(filter).connect(gain).connect(this.master);
-    src.start(t);
+  hurt() { this.play(Math.random() < 0.5 ? 'thud' : 'thud2', 0.9, 0.94 + Math.random() * 0.12); },
+  roar() { this.play('growl', 0.85, 0.92 + Math.random() * 0.16); },
+  gate() { this.play('gate', 0.8); },
+  beep() { this.play('beep', 0.75, 0.82); },
+  go() { this.play('go', 0.95); },
+  finish() { this.play('finish', 1); },
+  boost(volume = 0.9) { this.play('boost', volume); },
+  land(impact = 8) { this.play('land', clamp(0.35 + impact / 22, 0.35, 1), 0.92 + Math.random() * 0.14); },
+  scratch() { this.play('scratch', 0.5); },
+  stats() {
+    return {
+      loaded: [...this.loaded].sort(),
+      errors: [...this.errors],
+      loops: Object.keys(this.loops),
+      windGain: this.loops.wind ? this.loops.wind.gain.gain.value : null,
+      sandGain: this.loops.sand ? this.loops.sand.gain.gain.value : null,
+      masterGain: this.master ? this.master.gain.value : null,
+      muted: state.muted,
+      lastPlayed: { ...this.lastPlayed },
+      playCounts: { ...this.playCounts },
+    };
   },
-  hurt() { this.tone(185, 0.18, 'sawtooth', 0.1, -85); },
-  roar() { this.tone(82, 0.75, 'sawtooth', 0.22, 55); this.noise(0.65, 0.16, 260); },
-  gate() { [523, 659, 784].forEach((f, i) => setTimeout(() => this.tone(f, 0.16, 'triangle', 0.11), i * 80)); },
-  go() { this.tone(880, 0.3, 'triangle', 0.16); },
-  finish() { [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => this.tone(f, 0.28, 'triangle', 0.13), i * 110)); },
 };
+
 
 const particleCapacity = 1600;
 const particlePositions = new Float32Array(particleCapacity * 3);
@@ -1115,7 +1191,7 @@ function fireSpike(from, targetPos) {
   const spike = cone(0.11, 0.82, new THREE.MeshStandardMaterial({ color: 0xd8f3b0, roughness: 0.55 }), start.x, start.y, start.z, scene, 7);
   spike.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), vel.clone().normalize());
   projectiles.push({ mesh: spike, pos: spike.position, vel, hostile: true, damage: 6, life: 2.4, radius: 0.75 });
-  audio.noise(0.08, 0.05, 1500);
+  audio.scratch();
 }
 // Spikes only: the catapult is gone, so the only projectiles are hostile
 // cactus spikes. A spike that reaches the board slows it, never damages it.
@@ -1390,6 +1466,7 @@ function updatePlayer(dt) {
       player.airborne = false;
       spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 0.25, 0)), clamp(impact * 3, 18, 58), 0xe8c48a, clamp(impact * 0.55, 3, 8), 0.75, -5, 0.55);
       state.shake = Math.max(state.shake, clamp(impact * 0.018, 0.08, 0.34));
+      audio.land(impact);
       if (impact > 15) slowPlayer(0.8);
       if (impact > 11) player.speed *= 0.82;
       else if (player.airTime > 0.55) {
@@ -1710,7 +1787,7 @@ function gustDash() {
   player.dashT = 0.42;
   player.speed = Math.max(player.speed + 9 * player.sailMul, 17 * player.sailMul);
   spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 0.7, 0)), 42, 0xffe2a8, 6, 0.65, -2, 0.55);
-  audio.noise(0.32, 0.16, 720);
+  audio.boost(0.95);
   showToast('<strong>Boost!</strong>', 1.15);
 }
 function startGame(options = {}) {
@@ -1720,6 +1797,7 @@ function startGame(options = {}) {
   // Online start: the host picks a start time and every client counts
   // down to it, so all racers launch together. Solo: 3.2 s from now.
   race.countdownT = options.startAt ? Math.max(0.6, (options.startAt - Date.now()) / 1000) : 3.2;
+  race.lastBeep = null;
   state.mode = 'playing';
   state.startedAt = performance.now();
   // Third-person reset: chase camera snapped behind the sail.
@@ -1839,7 +1917,7 @@ window.addEventListener('keydown', (event) => {
   if (event.code === 'ShiftLeft' || event.code === 'ShiftRight') gustDash();
   if (event.code === 'KeyM') {
     state.muted = !state.muted;
-    if (audio.master) audio.master.gain.value = state.muted ? 0 : 0.4;
+    if (audio.master) audio.master.gain.value = state.muted ? 0 : 0.9;
     showToast(state.muted ? 'Sound muted.' : 'Sound on.', 1.8);
   }
 });
@@ -1890,6 +1968,7 @@ function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05);
   state.time += dt;
+  audio.update(dt);
   state.windAngle = -0.72 + Math.sin(state.time * 0.055) * 0.42;
   state.gust = clamp(0.48 + Math.sin(state.time * 0.42) * 0.28 + Math.sin(state.time * 1.37) * 0.16, 0.08, 1);
   for (const fn of animated) fn(state.time, dt);
@@ -2326,6 +2405,218 @@ function buildTrackObstacles() {
   return trackObstacles;
 }
 
+
+// ---------------------------------------------------------------- track surface
+// Maxwell could not tell where the track was: gold gates on open dunes.
+// Every level now gets a real racing surface that follows its circuit:
+// a packed darker-sand ribbon (carved banks, cream edge lines, dished
+// bed) laid over the terrain, stone edging along both borders, wooden
+// marker posts with pennant flags and a sagging rope line, and painted
+// direction chevrons down the middle. One merged ribbon mesh plus
+// instanced stones/posts/flags/chevrons and one rope line: six extra
+// draw calls, and the player can see where the track begins and which
+// way it runs at full speed.
+let trackVisualStats = null;
+function buildTrackSurface(dummy) {
+  const curve = new THREE.CatmullRomCurve3(
+    TRACK_GATES.map((g) => new THREE.Vector3(g.x, 0, g.z)),
+    true, 'catmullrom', 0.12,
+  );
+  const length = curve.getLength();
+  const samples = Math.max(48, Math.min(260, Math.round(length / 4)));
+  const points = curve.getSpacedPoints(samples).slice(0, samples);
+  const frames = points.map((point, i) => {
+    const prev = points[(i - 1 + samples) % samples];
+    const next = points[(i + 1) % samples];
+    let tx = next.x - prev.x, tz = next.z - prev.z;
+    const tl = Math.hypot(tx, tz) || 1;
+    tx /= tl; tz /= tl;
+    return { x: point.x, z: point.z, tx, tz, px: -tz, pz: tx, heading: Math.atan2(tx, tz) };
+  });
+  const at = (frame, lateral) => ({
+    x: frame.x + frame.px * lateral,
+    z: frame.z + frame.pz * lateral,
+  });
+
+  // Packed-sand ribbon: raised carved bank, cream edge line, dark bed.
+  const columns = [
+    { lat: -7.6, lift: 0.3, color: new THREE.Color(0xc98a4e) },
+    { lat: -6.7, lift: 0.24, color: new THREE.Color(0xf7e3b0) },
+    { lat: -6.0, lift: 0.17, color: new THREE.Color(0x8f5527) },
+    { lat: -2.8, lift: 0.14, color: new THREE.Color(0x9c5f2e) },
+    { lat: 0, lift: 0.13, color: new THREE.Color(0xa56833) },
+    { lat: 2.8, lift: 0.14, color: new THREE.Color(0x9c5f2e) },
+    { lat: 6.0, lift: 0.17, color: new THREE.Color(0x8f5527) },
+    { lat: 6.7, lift: 0.24, color: new THREE.Color(0xf7e3b0) },
+    { lat: 7.6, lift: 0.3, color: new THREE.Color(0xc98a4e) },
+  ];
+  const cols = columns.length;
+  const positions = new Float32Array(samples * cols * 3);
+  const colors = new Float32Array(samples * cols * 3);
+  const indices = [];
+  frames.forEach((frame, i) => {
+    columns.forEach((col, j) => {
+      const pos = at(frame, col.lat);
+      const k = (i * cols + j) * 3;
+      positions[k] = pos.x;
+      positions[k + 1] = groundY(pos.x, pos.z) + col.lift;
+      positions[k + 2] = pos.z;
+      const shade = 0.94 + hash2(i * 0.37, j * 1.7) * 0.12;
+      colors[k] = col.color.r * shade;
+      colors[k + 1] = col.color.g * shade;
+      colors[k + 2] = col.color.b * shade;
+    });
+    const nextI = (i + 1) % samples;
+    for (let j = 0; j < cols - 1; j++) {
+      const a = i * cols + j, b = nextI * cols + j;
+      indices.push(a, a + 1, b, b, a + 1, b + 1);
+    }
+  });
+  const ribbonGeo = new THREE.BufferGeometry();
+  ribbonGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  ribbonGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  ribbonGeo.setIndex(indices);
+  ribbonGeo.computeVertexNormals();
+  const ribbon = new THREE.Mesh(ribbonGeo, new THREE.MeshStandardMaterial({
+    vertexColors: true, roughness: 1, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+  }));
+  ribbon.name = 'track-ribbon';
+  ribbon.receiveShadow = true;
+  ribbon.castShadow = false;
+  trackGroup.add(ribbon);
+
+  // Stone edging: instanced rocks hugging both borders.
+  const stoneStep = Math.max(1, Math.round(9 / (length / samples)));
+  const stoneFrames = frames.filter((_, i) => i % stoneStep === 0);
+  const stones = new THREE.InstancedMesh(
+    new THREE.IcosahedronGeometry(0.46, 0),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.97, flatShading: true }),
+    stoneFrames.length * 2,
+  );
+  stones.name = 'track-border-stones';
+  const stonePalette = [0x9a6a44, 0x8d7357, 0xb08256, 0x7c5a3c].map((c) => new THREE.Color(c));
+  let stoneIndex = 0;
+  for (const frame of stoneFrames) {
+    for (const side of [-1, 1]) {
+      const jitter = (hash2(frame.x * 0.13 + side, frame.z * 0.17) - 0.5) * 0.5;
+      const pos = at(frame, side * (7.85 + jitter * 0.4));
+      dummy.position.set(pos.x, groundY(pos.x, pos.z) + 0.22, pos.z);
+      dummy.rotation.set(hash2(pos.x, pos.z) * 0.8, frame.heading + jitter, hash2(pos.z, pos.x) * 0.8);
+      const sc = 0.85 + hash2(pos.x * 2, pos.z * 2) * 0.55;
+      dummy.scale.set(sc * 1.25, sc * 0.72, sc);
+      dummy.updateMatrix();
+      stones.setMatrixAt(stoneIndex, dummy.matrix);
+      stones.setColorAt(stoneIndex, stonePalette[stoneIndex % stonePalette.length]);
+      stoneIndex++;
+    }
+  }
+  stones.castShadow = false;
+  stones.receiveShadow = true;
+  trackGroup.add(stones);
+
+  // Marker posts with pennants and a sagging rope line on both sides.
+  const postStep = Math.max(2, Math.round(26 / (length / samples)));
+  const postFrames = frames.filter((_, i) => i % postStep === 0);
+  const posts = new THREE.InstancedMesh(
+    new THREE.CylinderGeometry(0.09, 0.12, 1.6, 6),
+    new THREE.MeshStandardMaterial({ color: 0x4a2d1b, roughness: 0.95 }),
+    postFrames.length * 2,
+  );
+  posts.name = 'track-marker-posts';
+  const pennants = new THREE.InstancedMesh(
+    new THREE.PlaneGeometry(1.05, 0.55),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, side: THREE.DoubleSide, roughness: 0.85, emissive: 0x332200, emissiveIntensity: 0.35 }),
+    postFrames.length * 2,
+  );
+  pennants.name = 'track-marker-pennants';
+  const pennantPalette = [0x15917b, 0xb84a39, 0xffd166, 0xf2e5c8].map((c) => new THREE.Color(c));
+  const ropePositions = [];
+  let postIndex = 0;
+  for (const side of [-1, 1]) {
+    const tops = [];
+    postFrames.forEach((frame, i) => {
+      const pos = at(frame, side * 8.55);
+      const gy = groundY(pos.x, pos.z);
+      dummy.position.set(pos.x, gy + 0.8, pos.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.setScalar(1);
+      dummy.updateMatrix();
+      posts.setMatrixAt(postIndex, dummy.matrix);
+      dummy.position.set(pos.x + frame.tx * 0.55, gy + 1.42, pos.z + frame.tz * 0.55);
+      dummy.rotation.set(0, frame.heading + Math.PI / 2, 0);
+      dummy.updateMatrix();
+      pennants.setMatrixAt(postIndex, dummy.matrix);
+      pennants.setColorAt(postIndex, pennantPalette[(i + (side > 0 ? 2 : 0)) % pennantPalette.length]);
+      tops.push(new THREE.Vector3(pos.x, gy + 1.38, pos.z));
+      postIndex++;
+    });
+    for (let i = 0; i < tops.length; i++) {
+      const a = tops[i], b = tops[(i + 1) % tops.length];
+      const mid = a.clone().add(b).multiplyScalar(0.5);
+      mid.y = Math.min(a.y, b.y) - 0.32;
+      ropePositions.push(a.x, a.y, a.z, mid.x, mid.y, mid.z, mid.x, mid.y, mid.z, b.x, b.y, b.z);
+    }
+  }
+  posts.castShadow = false;
+  pennants.castShadow = false;
+  trackGroup.add(posts);
+  trackGroup.add(pennants);
+  const ropeGeo = new THREE.BufferGeometry();
+  ropeGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(ropePositions), 3));
+  const rope = new THREE.LineSegments(ropeGeo, new THREE.LineBasicMaterial({ color: 0xf2e5c8, transparent: true, opacity: 0.85 }));
+  rope.name = 'track-rope-line';
+  trackGroup.add(rope);
+
+  // Painted direction chevrons down the middle of the bed.
+  const chevronStep = Math.max(2, Math.round(30 / (length / samples)));
+  const chevronFrames = frames.filter((_, i) => i % chevronStep === Math.floor(chevronStep / 2));
+  const chevronGeo = new THREE.BufferGeometry();
+  // Two flat quads forming a forward chevron, local +Z is travel direction.
+  chevronGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([
+    0, 0, 1.9, -2.5, 0, -0.9, -2.5, 0, -2.1, 0, 0, 0.45,
+    0, 0, 1.9, 0, 0, 0.45, 2.5, 0, -2.1, 2.5, 0, -0.9,
+  ]), 3));
+  chevronGeo.setIndex([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
+  chevronGeo.computeVertexNormals();
+  const chevrons = new THREE.InstancedMesh(
+    chevronGeo,
+    new THREE.MeshStandardMaterial({
+      color: 0xffd166, roughness: 0.8, emissive: 0x7a3c00, emissiveIntensity: 0.4, side: THREE.DoubleSide,
+      polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
+    }),
+    chevronFrames.length,
+  );
+  chevrons.name = 'track-chevrons';
+  chevronFrames.forEach((frame, i) => {
+    const gy = groundY(frame.x, frame.z);
+    const aheadY = groundY(frame.x + frame.tx * 4, frame.z + frame.tz * 4);
+    dummy.position.set(frame.x, gy + 0.3, frame.z);
+    dummy.rotation.order = 'YXZ';
+    dummy.rotation.set(-Math.atan2(aheadY - gy, 4), frame.heading, 0);
+    dummy.scale.setScalar(1);
+    dummy.updateMatrix();
+    chevrons.setMatrixAt(i, dummy.matrix);
+  });
+  dummy.rotation.order = 'XYZ';
+  chevrons.castShadow = false;
+  chevrons.receiveShadow = true;
+  trackGroup.add(chevrons);
+
+  trackVisualStats = {
+    levelId: currentTrack.id,
+    trackLength: Math.round(length),
+    ribbonSamples: samples,
+    ribbonVertices: samples * cols,
+    borderStones: stoneFrames.length * 2,
+    markerPosts: postFrames.length * 2,
+    pennants: postFrames.length * 2,
+    ropeSegments: ropePositions.length / 6,
+    chevrons: chevronFrames.length,
+    halfWidth: 7.6,
+  };
+  return trackVisualStats;
+}
+
 function createRaceTrack() {
   if (trackGroup) disposeGroup(trackGroup);
   trackGroup = new THREE.Group();
@@ -2348,13 +2639,13 @@ function createRaceTrack() {
     const px = -dz / len, pz = dx / len;
     const gy = groundY(gate.x, gate.z);
     for (const side of [-1, 1]) {
-      dummy.position.set(gate.x + px * side * 5.2, gy + 3.25, gate.z + pz * side * 5.2);
+      dummy.position.set(gate.x + px * side * 7.0, gy + 3.25, gate.z + pz * side * 7.0);
       dummy.rotation.set(0, 0, 0);
       dummy.scale.setScalar(1);
       dummy.updateMatrix();
       poles.setMatrixAt(i * 2 + (side === -1 ? 0 : 1), dummy.matrix);
     }
-    dummy.position.set(gate.x + px * 6.05, gy + 5.9, gate.z + pz * 6.05);
+    dummy.position.set(gate.x + px * 7.85, gy + 5.9, gate.z + pz * 7.85);
     dummy.rotation.set(0, Math.atan2(dx, dz), 0);
     dummy.updateMatrix();
     flags.setMatrixAt(i, dummy.matrix);
@@ -2364,6 +2655,7 @@ function createRaceTrack() {
     rings.setMatrixAt(i, dummy.matrix);
   });
   poles.castShadow = false; flags.castShadow = false; rings.castShadow = false;
+  buildTrackSurface(dummy);
   trackGroup.add(poles); trackGroup.add(flags); trackGroup.add(rings);
   // Checkered start/finish line at gate 0.
   const canvas = document.createElement('canvas');
@@ -2374,7 +2666,7 @@ function createRaceTrack() {
     ctx.fillRect(x * 8, y * 8, 8, 8);
   }
   const tex = new THREE.CanvasTexture(canvas);
-  const lineGeo = new THREE.PlaneGeometry(11, 2.6);
+  const lineGeo = new THREE.PlaneGeometry(13.4, 2.6);
   lineGeo.rotateX(-Math.PI / 2);
   const g0 = TRACK_GATES[0], g1 = TRACK_GATES[1];
   const line = mesh(lineGeo, new THREE.MeshStandardMaterial({ map: tex, roughness: 0.9 }), g0.x, groundY(g0.x, g0.z) + 0.25, g0.z, trackGroup);
@@ -2449,7 +2741,7 @@ function updateObstacles(dt) {
       player.speed = Math.min(player.speed + 3, 30);
       spawnParticles(player.pos.clone(), 30, 0xffe2a8, 5, 0.7, -3);
       showToast('<strong>Ramp launch!</strong> Land clean to keep your speed.', 1.8);
-      audio.noise(0.3, 0.14, 800);
+      audio.boost(0.45);
     } else if (o.type === 'boost') {
       o.cd = 3;
       player.dashT = Math.max(player.dashT, 0.5);
@@ -2457,7 +2749,7 @@ function updateObstacles(dt) {
       player.speed = Math.min(player.speed + 8, 30);
       spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 0.7, 0)), 36, 0x8ee8ff, 6, 0.6, -2);
       showToast('<strong>Boost pad!</strong>', 1.4);
-      audio.noise(0.28, 0.15, 1000);
+      audio.boost(0.7);
     }
   }
 }
@@ -2513,7 +2805,7 @@ function updateGustZones() {
   if (zone && gustZoneActive !== zone) {
     gustZoneActive = zone;
     showToast(`<strong>Tailwind!</strong> ${zone.name} pushes you on.`, 2.2);
-    audio.noise(0.3, 0.12, 900);
+    audio.boost(0.4);
   }
   if (!zone) gustZoneActive = null;
 }
@@ -2635,6 +2927,11 @@ function updateRace(dt) {
   if (race.phase === 'countdown') {
     race.countdownT -= dt;
     updateCountdownHud();
+    const countN = Math.ceil(race.countdownT);
+    if (countN >= 1 && countN <= 3 && race.lastBeep !== countN) {
+      race.lastBeep = countN;
+      audio.beep();
+    }
     if (race.countdownT <= 0) {
       race.phase = 'racing';
       race.raceTime = 0;
@@ -2982,6 +3279,9 @@ function init() {
     getCameraYaw: () => cameraYaw,
     resetView: () => { chaseHeading = player.heading; chaseSnapped = false; },
     getSensitivity: () => steerSensitivity,
+    getTrackVisual: () => trackVisualStats,
+    getAudioStats: () => audio.stats(),
+    audio,
     setSensitivity: (value) => setSteerSensitivity(value),
     getCameraPitch: () => Math.atan2(camera.position.y - (player.pos.y + 1.7), Math.hypot(camera.position.x - player.pos.x, camera.position.z - player.pos.z)),
     getView: () => ({

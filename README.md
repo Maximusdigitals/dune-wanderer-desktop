@@ -53,14 +53,26 @@ If the free lobby server is down, room create/join fails with a plain message an
 ## Current slice
 
 - One large bounded desert region (205-unit radius) with procedural rolling dunes, blue sky, bright sun, wind-blown sand, distant mesas, rocks, cacti, bones, palms, ruins, a watchtower, camp, three oases, an outpost, glass dunes, and three sand caves.
-- Tutorial plus 10 levels, each a different marked circuit through the landmarks with a checkered start/finish line, gold gate rings, flags, a next-gate diamond, compass marker, minimap circuit, and live standings. Locked levels are shown locked in the Single Player zone; finishing a race unlocks the next.
+- Tutorial plus 10 levels, each a different marked circuit through the landmarks with a packed darker-sand track ribbon following the circuit (carved banks, cream edge lines, stone edging, marker posts with pennants and rope lines, painted direction chevrons), a checkered start/finish line, gold gate rings, flags, a next-gate diamond, compass marker, minimap circuit, and live standings. Locked levels are shown locked in the Single Player zone; finishing a race unlocks the next.
 - 1 to 3 laps by level, race timer, lap times, best lap, live position, wrong-way warning, and a finish screen with total time, rank, and next-level unlock.
 - 4 AI sand-sail rivals with gentle rubber-banding, visible ahead/behind, overtaking matters.
 - Sand-sail movement with steering tilt, slope acceleration, wind gusts, braking, boost, tailwind zones, airtime off crests, landing feedback, crashes, and sand spray.
+- Genuine recorded sound: real desert-wind and gust field recordings loop under the race (wind and sand spray rise with speed), with recorded splash, thud, landing crunch and musical gate/countdown/finish hits. No synthesized beeps. Mute with M.
 - Racing hazards only: rocks and ruin blocks slow you on a crash, a hidden minority of identical-looking cacti shoot spikes, roaming tornadoes pull or throw the board, sand maws burst from the sand and slow you, buzzards circle overhead and buffet you on a dive.
 - Minimal home screen (Single Player, Multiplayer, sensitivity), Single Player level zone, Multiplayer lobby zone, compact transparent corner HUD, slim compass, small minimap, pause, restart, countdown, and finish state. Third-person chase camera behind the character and sail, zoomed out, sail visible.
 - Online multiplayer over free PeerJS cloud signalling (see above).
 - Performance-conscious instancing for rocks, cacti, dry grass, bones, clouds, gates and rival sails; pixel ratio capped at 1.5, 1024 shadow map, cached terrain heightfield, dormant sand maws hidden until they wake, small-decor shadow culling, and resize handling.
+
+## Sound credits
+
+All sound effects are CC0 (public domain) recordings, trimmed, looped and loudness-matched, embedded as base64 MP3 text in `src/audio-data.js` so the static build needs no binary uploads:
+
+- Wind, sand spray and tornado: "Dry Wind Gusts" field recording by craigsmith, Freesound sound 438869, CC0. https://freesound.org/people/craigsmith/sounds/438869/
+- Boost gust: "wind_gust_short" by sqeeeek, Freesound sound 381853, CC0. https://freesound.org/people/sqeeeek/sounds/381853/
+- Oasis splash: "SPLASH" by qubodup, Freesound sound 212143, CC0. https://freesound.org/people/qubodup/sounds/212143/
+- Collision thuds, landing crunch, gate, countdown, go, finish, growl and scratch: Kenney Impact Sounds, Interface Sounds, Music Jingles and RPG Audio packs, CC0. https://kenney.nl/assets
+
+CC0 does not require credit; it is given anyway.
 
 ## Desktop submission sync
 

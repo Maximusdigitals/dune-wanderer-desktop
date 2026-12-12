@@ -72,6 +72,7 @@ const trackResults = await page.evaluate(() => {
       circuit: track.gates.map((gate) => `${gate.x},${gate.z}`).join('|'),
       obstacles: obstacles.length,
       types: [...new Set(obstacles.map((o) => o.type))].sort(),
+      visual: g.getTrackVisual(),
       selected: document.querySelector(`[data-level="${track.id}"]`)?.classList.contains('selected'),
       note: document.getElementById('track-note').textContent.includes(track.name),
     });
@@ -275,6 +276,32 @@ await page.evaluate(() => {
 await page.waitForFunction(() => window.__DUNE_WANDERER__.projectiles.filter((p) => p.hostile).length > 0, null, { timeout: 5000 });
 results.cactusInRangeProjectiles = await page.evaluate(() => window.__DUNE_WANDERER__.projectiles.filter((p) => p.hostile).length);
 
+// Genuine recorded audio: every clip decodes, wind/sand loops start,
+// event clips fire on boost/gate/countdown, mute silences the master.
+await page.waitForFunction(() => window.__DUNE_WANDERER__.getAudioStats().loaded.length >= 14, null, { timeout: 15000 });
+const audioResults = await page.evaluate(async () => {
+  const g = window.__DUNE_WANDERER__;
+  g.selectTrack('oasis-loop');
+  g.startGame();
+  g.simulate(1); // countdown beeps fire
+  const duringCountdown = g.getAudioStats();
+  g.simulate(3); // GO
+  g.player.dashCd = 0;
+  g.gustDash();
+  g.audio.gate(); g.audio.hurt(); g.audio.land(12); g.audio.roar();
+  // Oasis splash: skim Sun Oasis water at speed through the mix update.
+  g.player.pos.set(g.places.sunOasis.x, 8, g.places.sunOasis.z);
+  g.player.speed = 18; g.player.airborne = false;
+  g.audio.splashCd = 0;
+  g.audio.update(0.016);
+  const afterEvents = g.getAudioStats();
+  return { duringCountdown, afterEvents };
+});
+await page.keyboard.press('KeyM');
+const mutedStats = await page.evaluate(() => window.__DUNE_WANDERER__.getAudioStats());
+await page.keyboard.press('KeyM');
+const unmutedStats = await page.evaluate(() => window.__DUNE_WANDERER__.getAudioStats());
+results.audio = { ...audioResults, mutedStats, unmutedStats };
 results.countdown = countdown;
 results.tracks = trackResults;
 results.tutorial = tutorialResults;
@@ -330,6 +357,21 @@ if (!results.finish.screenVisible || !results.finish.title || !results.finish.ti
 if (!(results.finish.lapTimes.length === 3)) failures.push(`lap times wrong: ${JSON.stringify(results.finish.lapTimes)}`);
 if (!(results.finish.bestLap > 0)) failures.push('best lap missing');
 if (!(results.performance.pixelRatio <= 1.5)) failures.push(`pixel ratio cap too high: ${results.performance.pixelRatio}`);
+for (const t of results.tracks.tracks) {
+  const v = t.visual;
+  if (!v || v.levelId !== t.id || !(v.ribbonVertices > 300) || !(v.borderStones > 24) || !(v.markerPosts > 10) || !(v.pennants > 10) || !(v.ropeSegments > 20) || !(v.chevrons > 3)) {
+    failures.push(`track surface missing on ${t.id}: ${JSON.stringify(v)}`);
+  }
+}
+const au = results.audio;
+if (au.afterEvents.loaded.length < 14 || au.afterEvents.errors.length) failures.push(`audio clips did not all decode: ${JSON.stringify(au.afterEvents)}`);
+if (!au.afterEvents.loops.includes('wind') || !au.afterEvents.loops.includes('sand')) failures.push(`wind/sand loops not running: ${JSON.stringify(au.afterEvents.loops)}`);
+for (const clip of ['beep', 'go', 'boost', 'gate', 'splash']) {
+  if (!au.afterEvents.playCounts[clip]) failures.push(`audio event ${clip} never fired: ${JSON.stringify(au.afterEvents.playCounts)}`);
+}
+if (!(au.afterEvents.playCounts.thud || au.afterEvents.playCounts.thud2)) failures.push('collision thud never fired');
+if (!au.mutedStats.muted || au.mutedStats.masterGain !== 0) failures.push(`mute did not silence master: ${JSON.stringify(au.mutedStats)}`);
+if (au.unmutedStats.muted || !(au.unmutedStats.masterGain > 0)) failures.push(`unmute did not restore master: ${JSON.stringify(au.unmutedStats)}`);
 if (errors.length) failures.push(`browser errors: ${errors.join(' | ')}`);
 if (failures.length) {
   console.error(`FAILURES:\n- ${failures.join('\n- ')}`);
