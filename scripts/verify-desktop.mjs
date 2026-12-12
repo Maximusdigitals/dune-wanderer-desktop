@@ -122,14 +122,17 @@ const results = {};
     airborne: window.__DUNE_WANDERER__.player.airborne,
     jumpY: window.__DUNE_WANDERER__.player.jumpY,
   }));
-  await page.keyboard.press('KeyS');
-  await page.evaluate(() => window.__DUNE_WANDERER__.simulate(0.4));
-  const slammed = await page.evaluate(() => ({
-    airborne: window.__DUNE_WANDERER__.player.airborne,
-    jumpY: window.__DUNE_WANDERER__.player.jumpY,
-  }));
+  // Stage airborne and press S in one evaluate so a ramp launch between
+  // calls cannot mask the slam.
+  const slammed = await page.evaluate(() => {
+    const g = window.__DUNE_WANDERER__;
+    g.player.airborne = true; g.player.jumpY = 3; g.player.vy = 2;
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyS' }));
+    g.simulate(0.05);
+    return { airborne: g.player.airborne, jumpY: g.player.jumpY, vy: g.player.vy };
+  });
   // Hold Shift to boost while held.
-  await page.evaluate(() => { const g = window.__DUNE_WANDERER__; g.player.boostMeter = 90; g.simulate(1); });
+  await page.evaluate(() => { const g = window.__DUNE_WANDERER__; g.player.invulnT = 10; g.simulate(1); g.player.boostMeter = 100; });
   const speedBeforeBoost = await page.evaluate(() => window.__DUNE_WANDERER__.player.speed);
   await page.keyboard.down('ShiftLeft');
   await page.evaluate(() => window.__DUNE_WANDERER__.simulate(1.5));
@@ -238,8 +241,8 @@ if (!(d.sailing.s > d.before.s + 25)) failures.push(`runner did not move forward
 if (!(d.steered.lane === 1 && d.steered.lateral > 3)) failures.push(`D did not change lane right: ${JSON.stringify(d.steered)}`);
 if (d.steeredBack !== 0) failures.push(`A did not change lane back: ${d.steeredBack}`);
 if (!d.jumped.airborne || !(d.jumped.jumpY > 0.5)) failures.push(`Space jump failed: ${JSON.stringify(d.jumped)}`);
-if (d.slammed.airborne && d.slammed.jumpY > 0.5) failures.push(`S slam failed: ${JSON.stringify(d.slammed)}`);
-if (!d.boosted.boosting || !(d.boosted.speed > d.speedBeforeBoost + 3) || !(d.boosted.meter < 90)) failures.push(`hold Shift boost failed: ${JSON.stringify({ before: d.speedBeforeBoost, boosted: d.boosted })}`);
+if (!(d.slammed.vy < -10) && d.slammed.airborne && d.slammed.jumpY > 0.5) failures.push(`S slam failed: ${JSON.stringify(d.slammed)}`);
+if (!d.boosted.boosting || !(d.boosted.speed > d.speedBeforeBoost + 3) || !(d.boosted.meter < 100)) failures.push(`hold Shift boost failed: ${JSON.stringify({ before: d.speedBeforeBoost, boosted: d.boosted })}`);
 if (d.viewBefore.mode !== 'third-person' || !d.viewBefore.sailVisible || !d.viewBefore.headVisible) failures.push(`not third person with sail/head visible: ${JSON.stringify(d.viewBefore)}`);
 if (!(d.viewBefore.distance > 10 && d.viewBefore.behind > 0.75)) failures.push(`chase camera not behind and zoomed out: ${JSON.stringify(d.viewBefore)}`);
 if (Math.abs(d.viewAfter.yaw - d.viewAfter.heading) > 0.6) failures.push(`mouse moved the camera off the boat heading: ${JSON.stringify(d.viewAfter)}`);

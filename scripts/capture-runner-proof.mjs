@@ -1,5 +1,6 @@
-// Proof captures for the linear runner build: tutorial track, lane
-// change + jump, enemy defeat, oasis and cave linear levels, finish.
+// Proof captures for the longer, cleaner runner: long straight,
+// ramp chain into an aerial ring, clean oasis line, cave jump scare,
+// finish screen.
 import { chromium } from 'playwright-core';
 import fs from 'node:fs';
 
@@ -25,8 +26,8 @@ async function stage(levelId, sDist, extra = '') {
     g.startGame();
     g.simulate(4);
     g.player.s = s;
-    g.player.lane = 0; g.player.lateral = 0;
-    g.player.speed = 18;
+    g.player.lane = 0; g.player.lateral = 0; g.player.lateralVel = 0;
+    g.player.speed = 20;
     g.resetView();
     if (code) eval(code);
     g.simulate(0.7);
@@ -34,46 +35,57 @@ async function stage(levelId, sDist, extra = '') {
   await page.waitForTimeout(700);
 }
 
-await stage('tutorial-camp-run', 55);
-await page.screenshot({ path: 'screenshots/proof-runner-tutorial.png' });
+// Long clean straight on the tutorial.
+await stage('tutorial-camp-run', 90);
+await page.screenshot({ path: 'screenshots/proof-longer-tutorial.png' });
 
-// Lane change + jump mid-air.
-await page.evaluate(() => {
+// Ramp chain into an aerial gold ring, mid-flight.
+const ringFlight = await page.evaluate(() => {
   const g = window.__DUNE_WANDERER__;
-  g.laneChange(1);
-  g.playerJump();
-  g.simulate(0.35);
-});
-await page.waitForTimeout(500);
-await page.screenshot({ path: 'screenshots/proof-runner-lane-jump.png' });
-
-// Enemy defeat by boosting through a maw.
-await page.evaluate(() => {
-  const g = window.__DUNE_WANDERER__;
-  const maw = g.getObstacles().find((o) => o.type === 'maw' && o.active);
-  g.player.s = maw.s - 9;
-  g.player.lane = maw.lane; g.player.lateral = maw.lateral;
-  g.player.speed = 38; g.player.boostMeter = 90; g.player.invulnT = 0; maw.cd = 0;
+  g.selectTrack('glass-dunes-sprint');
+  g.startGame();
+  g.simulate(4);
+  const ramp = g.getObstacles().find((o) => o.type === 'ramp');
+  const ring = g.getObstacles().find((o) => o.type === 'ring' && o.s > ramp.s);
+  g.player.s = ramp.s - 6;
+  g.player.lane = ramp.lane; g.player.lateral = ramp.lateral; g.player.lateralVel = 0;
+  g.player.speed = 24; g.player.boostMeter = 60; g.player.invulnT = 0;
   g.resetView();
-  g.simulate(0.45);
+  g.simulate(0.85);
+  return { rampS: ramp.s, ringS: ring.s, airborne: g.player.airborne, jumpY: g.player.jumpY, rings: g.player.rings };
 });
 await page.waitForTimeout(500);
-await page.screenshot({ path: 'screenshots/proof-runner-enemy-defeat.png' });
-const defeats = await page.evaluate(() => window.__DUNE_WANDERER__.player.defeats);
+await page.screenshot({ path: 'screenshots/proof-ramp-ring.png' });
 
-await stage('oasis-loop', 120);
-await page.screenshot({ path: 'screenshots/proof-runner-oasis.png' });
+// Clean racing line on the oasis run.
+await stage('oasis-loop', 200);
+await page.screenshot({ path: 'screenshots/proof-clean-oasis.png' });
 
-await stage('cave-mouth-run', 150);
-await page.screenshot({ path: 'screenshots/proof-runner-cave.png' });
+// Jump scare erupting beside the cave track.
+const scareShot = await page.evaluate(() => {
+  const g = window.__DUNE_WANDERER__;
+  g.selectTrack('cave-mouth-run');
+  g.startGame();
+  g.simulate(4);
+  const scare = g.getObstacles().find((o) => o.type === 'scare');
+  g.player.s = scare.s - 16;
+  g.player.lane = scare.lateral > 0 ? 1 : -1;
+  g.player.lateral = g.player.lane * 4.2; g.player.lateralVel = 0;
+  g.player.speed = 21;
+  g.resetView();
+  g.simulate(0.55);
+  return { triggered: scare.triggered, headY: scare.headGroup.position.y, lateral: scare.lateral };
+});
+await page.waitForTimeout(500);
+await page.screenshot({ path: 'screenshots/proof-jump-scare.png' });
 
-// Finish screen with rank/grade/score.
+// Finish screen with rank, grade, shards and rings.
 await page.evaluate(() => {
   const g = window.__DUNE_WANDERER__;
   g.selectTrack('tutorial-camp-run');
   g.startGame();
   g.simulate(4);
-  g.player.shards = 14; g.player.defeats = 2;
+  g.player.shards = 18; g.player.rings = 3;
   g.player.s = g.getRouteLength() - 16;
   g.player.speed = 24;
   g.simulate(1);
@@ -85,5 +97,5 @@ const finish = await page.evaluate(() => ({
   time: document.getElementById('finish-time').textContent,
   score: document.getElementById('finish-laps').textContent,
 }));
-console.log(JSON.stringify({ defeats, finish }, null, 2));
+console.log(JSON.stringify({ ringFlight, scareShot, finish }, null, 2));
 await browser.close();

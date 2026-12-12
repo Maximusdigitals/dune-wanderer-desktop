@@ -173,6 +173,10 @@ scene.add(sky);
 const animated = [];
 const colliders = [];
 const cacti = [];
+// Instanced scenery registry: on each level, instances sitting on the
+// racing line are hidden so the track stays clean and readable.
+const scatterRegistry = [];
+const clearableProps = [];
 const materials = {
   sandDark: new THREE.MeshStandardMaterial({ color: 0xc98d4e, roughness: 1 }),
   rock: new THREE.MeshStandardMaterial({ color: 0x9b6b4a, roughness: 0.96, flatShading: true }),
@@ -282,7 +286,7 @@ function buildNature() {
   const color = new THREE.Color();
 
   const rockPoints = [];
-  for (let i = 0; i < 900 && rockPoints.length < 330; i++) { const p = scatterPoint(); if (p) rockPoints.push(p); }
+  for (let i = 0; i < 900 && rockPoints.length < 200; i++) { const p = scatterPoint(); if (p) rockPoints.push(p); }
   const rocks = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1, 0), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.97, flatShading: true }), rockPoints.length);
   rockPoints.forEach((p, i) => {
     const s = rand(0.35, 2.15);
@@ -295,10 +299,11 @@ function buildNature() {
     if (s > 0.78) addCollider(p.x, p.z, s * 0.82, 'rock');
   });
   rocks.castShadow = true; rocks.receiveShadow = true; scene.add(rocks);
+  scatterRegistry.push({ inst: rocks, points: rockPoints });
 
-  // Cacti are instanced for performance, but every position is tracked so nearby ones can shoot spikes.
+  // Cacti are pure scenery now: instanced, off the racing line, never shoot.
   const cactusPoints = [];
-  for (let i = 0; i < 700 && cactusPoints.length < 155; i++) { const p = scatterPoint(1); if (p) cactusPoints.push(p); }
+  for (let i = 0; i < 700 && cactusPoints.length < 100; i++) { const p = scatterPoint(1); if (p) cactusPoints.push(p); }
   const trunkGeo = new THREE.CapsuleGeometry(0.34, 1.85, 3, 7);
   trunkGeo.translate(0, 1.25, 0);
   const armGeo = new THREE.CapsuleGeometry(0.2, 0.82, 3, 6);
@@ -325,21 +330,21 @@ function buildNature() {
       dummy.updateMatrix();
       inst.setMatrixAt(i, dummy.matrix);
     }
-    const routeDist = distanceToSegment(p.x, p.z, 0, 61, PLACES.sunOasis.x, PLACES.sunOasis.z);
-    const nearSafePlace = Math.hypot(p.x - PLACES.camp.x, p.z - PLACES.camp.z) < 24 || Math.hypot(p.x - PLACES.sunOasis.x, p.z - PLACES.sunOasis.z) < 24;
-    cacti.push({ x: p.x, z: p.z, y: p.y, scale: s, cooldown: rand(0.8, 3.8), warnT: 0, shooter: !nearSafePlace && routeDist > 20 && random() < 0.3, range: 22 });
+    cacti.push({ x: p.x, z: p.z, y: p.y, scale: s, shooter: false });
     addCollider(p.x, p.z, 0.55 * s, 'cactus');
   });
-  [cactusTrunks, cactusArmsL, cactusArmsR, flowers].forEach((m) => { m.castShadow = m === cactusTrunks; m.receiveShadow = true; scene.add(m); });
+  [cactusTrunks, cactusArmsL, cactusArmsR, flowers].forEach((m) => { m.castShadow = m === cactusTrunks; m.receiveShadow = true; scene.add(m); scatterRegistry.push({ inst: m, points: cactusPoints }); });
 
-  const grassCount = 1900;
+  const grassCount = 1000;
   const grassGeo = new THREE.ConeGeometry(0.09, 0.72, 5);
   grassGeo.translate(0, 0.34, 0);
   const grass = new THREE.InstancedMesh(grassGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95 }), grassCount);
   let placed = 0;
+  const grassPoints = [];
   for (let i = 0; i < grassCount * 2 && placed < grassCount; i++) {
     const p = scatterPoint(-4);
     if (!p) continue;
+    grassPoints.push(p);
     dummy.position.set(p.x, p.y, p.z);
     dummy.rotation.set(rand(-0.28, 0.28), random() * Math.PI, rand(-0.28, 0.28));
     dummy.scale.set(rand(0.8, 1.8), rand(0.7, 1.9), rand(0.8, 1.8));
@@ -351,9 +356,11 @@ function buildNature() {
   grass.count = placed;
   grass.receiveShadow = true;
   scene.add(grass);
+  scatterRegistry.push({ inst: grass, points: grassPoints });
 
-  const boneCount = 96;
+  const boneCount = 60;
   const ribs = new THREE.InstancedMesh(new THREE.TorusGeometry(1.15, 0.09, 5, 14, Math.PI), materials.bone, boneCount);
+  const ribPoints = [];
   for (let i = 0; i < boneCount; i++) {
     const nearBones = i < 34;
     const x = nearBones ? PLACES.boneField.x + rand(-18, 18) : rand(-185, 185);
@@ -363,8 +370,10 @@ function buildNature() {
     dummy.scale.setScalar(rand(0.65, 1.9));
     dummy.updateMatrix();
     ribs.setMatrixAt(i, dummy.matrix);
+    ribPoints.push({ x, z });
   }
   ribs.castShadow = false; ribs.receiveShadow = true; scene.add(ribs);
+  scatterRegistry.push({ inst: ribs, points: ribPoints });
 }
 
 let palmTrunkGeometry = null;
@@ -408,6 +417,7 @@ function makePalm(x, z, scale = 1, lean = rand(-0.16, 0.16)) {
   sphere(0.24, materials.wood, -0.04, 5.53, -0.12, group, 10, 8);
   animated.push((t) => { crown.rotation.y = Math.sin(t * 0.65 + x) * 0.08; crown.rotation.z = Math.sin(t * 0.9 + z) * 0.035; });
   addCollider(x, z, 0.48 * scale, 'palm');
+  clearableProps.push({ obj: group, x, z, clearRadius: 9.5 });
   return group;
 }
 function makeTent(x, z, rotation, material = materials.canvas, scale = 1) {
@@ -422,6 +432,7 @@ function makeTent(x, z, rotation, material = materials.canvas, scale = 1) {
   box(1.05 * scale, 1.55 * scale, 0.08, materials.darkWood, 0, 0.78 * scale, 1.82 * scale, group);
   cylinder(0.055 * scale, 0.055 * scale, 3.4 * scale, materials.wood, 0, 1.7 * scale, 0, group, 7);
   addCollider(x, z, 2.15 * scale, 'tent');
+  clearableProps.push({ obj: group, x, z, clearRadius: 10 });
   return group;
 }
 function makeCrate(x, z, rotation = 0, scale = 1) {
@@ -429,11 +440,13 @@ function makeCrate(x, z, rotation = 0, scale = 1) {
   const crate = box(1.05 * scale, 1.05 * scale, 1.05 * scale, materials.wood, x, y + 0.53 * scale, z, scene);
   crate.rotation.y = rotation;
   addCollider(x, z, 0.74 * scale, 'crate');
+  clearableProps.push({ obj: crate, x, z, clearRadius: 9.5 });
 }
 function makeBarrel(x, z, material = materials.wood) {
   const y = groundY(x, z);
-  cylinder(0.48, 0.55, 1.18, material, x, y + 0.59, z, scene, 12);
+  const barrel = cylinder(0.48, 0.55, 1.18, material, x, y + 0.59, z, scene, 12);
   addCollider(x, z, 0.58, 'barrel');
+  clearableProps.push({ obj: barrel, x, z, clearRadius: 9.5 });
 }
 function makeColumn(x, z, height, broken = false) {
   const y = groundY(x, z);
@@ -444,6 +457,7 @@ function makeColumn(x, z, height, broken = false) {
   cylinder(0.6, 0.72, height, materials.stone, 0, height / 2 + 0.45, 0, group, 14);
   if (!broken) box(1.6, 0.44, 1.6, materials.darkStone, 0, height + 0.68, 0, group);
   addCollider(x, z, 0.86, 'ruin');
+  clearableProps.push({ obj: group, x, z, clearRadius: 9.5 });
   return group;
 }
 function makePool(place, radius = 6.4) {
@@ -506,6 +520,7 @@ function buildLandmarks() {
       const rock = mesh(new THREE.DodecahedronGeometry(rand(0.45, 1.05), 0), materials.rock, x, groundY(x, z) + 0.35, z, scene);
       rock.rotation.set(random() * 3, random() * 3, random() * 3);
       addCollider(x, z, 0.72, 'rock');
+      clearableProps.push({ obj: rock, x, z, clearRadius: 9.5 });
     }
   }
 
@@ -523,6 +538,7 @@ function buildLandmarks() {
     if (Math.hypot(x - ruins.x, z - ruins.z) < 3.5) continue;
     const block = box(rand(0.8, 2.4), rand(0.45, 1.15), rand(0.8, 1.9), i % 3 ? materials.stone : materials.darkStone, x, groundY(x, z) + 0.36, z, scene);
     block.rotation.set(rand(-0.24, 0.24), random() * Math.PI, rand(-0.24, 0.24));
+    clearableProps.push({ obj: block, x, z, clearRadius: 9.5 });
     if (i % 3 === 0) addCollider(x, z, 0.9, 'ruin');
   }
 
@@ -568,6 +584,7 @@ function buildLandmarks() {
     const x = glass.x + rand(-17, 17), z = glass.z + rand(-17, 17);
     const shard = cone(rand(0.35, 0.9), rand(1.6, 4.6), glassMat, x, groundY(x, z) + rand(0.7, 1.8), z, scene, 5);
     shard.rotation.set(rand(-0.28, 0.28), random() * Math.PI, rand(-0.28, 0.28));
+    clearableProps.push({ obj: shard, x, z, clearRadius: 9.5 });
     if (i % 4 === 0) addCollider(x, z, 0.65, 'glass shard');
   }
 
@@ -623,6 +640,7 @@ function buildSandCaves() {
       addCollider(place.x + lx * cos + lz * sin, place.z - lx * sin + lz * cos, 1.25, 'cave rock');
     }
     addCollider(place.x - 4.8 * sin, place.z - 4.8 * cos, 3.4, 'cave back');
+    clearableProps.push({ obj: group, x: place.x, z: place.z, clearRadius: 10.5 });
   }
 }
 
@@ -657,9 +675,9 @@ const player = {
   crashCd: 0,
   // Linear runner state: distance along the route, lane across it.
   s: 10, lane: 0, lateral: 0, jumpY: 0, boosting: false,
-  boostMeter: 50, stumbleT: 0, invulnT: 0, shards: 0, defeats: 0,
+  boostMeter: 50, stumbleT: 0, invulnT: 0, shards: 0, rings: 0, lateralVel: 0,
 };
-// Hostile cactus spikes only; the catapult and its ammo are gone.
+// No projectiles: cacti are scenery and never shoot. This is a race.
 const projectiles = [];
 const burrowers = [];
 const buzzards = [];
@@ -776,7 +794,8 @@ const audio = {
   scratch() { this.play('scratch', 0.5); },
   jump() { this.play('boost', 0.42, 1.55); },
   collect(n = 0) { this.play('gate', 0.5, 1.25 + Math.min(n, 8) * 0.07); },
-  defeat() { this.play('thud', 0.95, 1.35); this.play('gate', 0.55, 1.5); },
+  ring() { this.play('gate', 0.85, 1.65); this.play('boost', 0.5, 1.3); },
+  scare() { this.play('growl', 0.95, 0.85); this.play('thud', 0.7, 0.8); },
   stumble() { this.play('scratch', 0.75, 0.8); this.play('thud2', 0.7, 0.9); },
   stats() {
     return {
@@ -1042,8 +1061,8 @@ function createBurrower(x, z) {
   for (let i = 0; i < 7; i++) cone(0.16, 0.62, materials.darkStone, 0, 1.55 - i * 0.06, 0.25 - i * 0.48, group, 6).rotation.x = -0.35;
   const mound = cone(1.55, 0.72, materials.sandDark, x, y + 0.18, z, scene, 18);
   mound.scale.z = 0.78;
-  // Sand maws are racing hazards now: they slow the board on contact,
-  // they cannot be killed and give no XP.
+  // Ambient sand maws: mounds beside the track, heads stay buried.
+  // They never chase, block or slow the racer.
   const enemy = {
     type: 'burrower', name: 'Sand Maw', group, segments, mound,
     home: new THREE.Vector3(x, y, z), pos: group.position,
@@ -1084,8 +1103,7 @@ function createBuzzard(homeX, homeZ) {
   }
   const tail = box(1.15, 0.08, 0.95, wingMat, 0, 0, -1.25, group);
   tail.rotation.x = 0.12;
-  // Buzzards circle overhead and buffet the board on a dive: a slowdown,
-  // never damage. No health bar, no death.
+  // Buzzards circle high over their landmark as scenery. No dives.
   const buzzard = {
     type: 'buzzard', name: 'Buzzard', group, wings,
     home: new THREE.Vector3(homeX, groundY(homeX, homeZ) + 16, homeZ),
@@ -1191,50 +1209,9 @@ function segmentPointDistance(a, b, point) {
   const t = lenSq ? clamp(point.clone().sub(a).dot(ab) / lenSq, 0, 1) : 0;
   return a.clone().addScaledVector(ab, t).distanceTo(point);
 }
-function fireSpike(from, targetPos) {
-  const start = from.clone();
-  const vel = targetPos.clone().add(new THREE.Vector3(0, 1.1, 0)).sub(start).normalize().multiplyScalar(21);
-  vel.y += 2.2;
-  const spike = cone(0.11, 0.82, new THREE.MeshStandardMaterial({ color: 0xd8f3b0, roughness: 0.55 }), start.x, start.y, start.z, scene, 7);
-  spike.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), vel.clone().normalize());
-  projectiles.push({ mesh: spike, pos: spike.position, vel, hostile: true, damage: 6, life: 2.4, radius: 0.75 });
-  audio.scratch();
-}
-// Spikes only: the catapult is gone, so the only projectiles are hostile
-// cactus spikes. A spike that reaches the board slows it, never damages it.
-function updateProjectiles(dt) {
-  for (let i = projectiles.length - 1; i >= 0; i--) {
-    const p = projectiles[i];
-    p.life -= dt;
-    const prev = p.pos.clone();
-    p.vel.y -= 7 * dt;
-    p.pos.addScaledVector(p.vel, dt);
-    p.mesh.rotation.x += dt * 7;
-    p.mesh.rotation.z += dt * 5;
-    let remove = p.life <= 0;
-    if (!remove && segmentPointDistance(prev, p.pos, player.pos.clone().add(new THREE.Vector3(0, 1.25, 0))) < 1.25) {
-      slowPlayer(0.7, p.pos, 0.35);
-      remove = true;
-    }
-    if (!remove) {
-      const steps = Math.max(1, Math.ceil(prev.distanceTo(p.pos) / 1.4));
-      for (let step = 1; step <= steps; step++) {
-        const sample = prev.clone().lerp(p.pos, step / steps);
-        if (sample.y <= groundY(sample.x, sample.z) + 0.18) {
-          p.pos.copy(sample);
-          spawnParticles(sample.clone(), 12, 0xd8f3b0, 3, 0.5, -5);
-          remove = true;
-          break;
-        }
-      }
-    }
-    if (remove) {
-      scene.remove(p.mesh);
-      p.mesh.traverse?.((obj) => { obj.geometry?.dispose?.(); });
-      projectiles.splice(i, 1);
-    }
-  }
-}
+// No projectiles at all: cacti never shoot and nothing fires at the
+// racer. Kept as a no-op so the frame loop stays simple.
+function updateProjectiles() {}
 
 const hudCache = {};
 function setHudText(id, value) {
@@ -1257,7 +1234,7 @@ function updateHud() {
   const pct = routeLength ? clamp(player.s / routeLength, 0, 1) : 0;
   setHudText('race-lap', `Progress ${Math.round(pct * 100)}%`);
   setHudText('race-time', formatTime(race.raceTime));
-  setHudText('race-best', `${player.shards} shards · ${player.defeats} defeated`);
+  setHudText('race-best', `${player.shards} shards · ${player.rings} rings`);
   setHudText('race-position', `${ordinal(race.position)} / ${racers.length + 1}`);
   const remain = Math.max(0, Math.round(routeLength - 12 - player.s));
   setHudText('race-next-gate', remain > 0 ? `Finish · ${remain} m` : 'Finish!');
@@ -1366,7 +1343,7 @@ function drawMinimap() {
 }
 let sprayAccumulator = 0;
 
-const LANES = [-3.6, 0, 3.6];
+const LANES = [-4.2, 0, 4.2];
 function laneChange(dir) {
   if (state.mode !== 'playing' || race.phase !== 'racing') return false;
   const next = clamp(player.lane + dir, -1, 1);
@@ -1418,16 +1395,19 @@ function updatePlayer(dt) {
     target = cruise + (player.boosting ? 11 : 0) + (player.inGustZone ? 5 : 0);
     if (player.stumbleT > 0) target = Math.min(target, cruise * 0.42);
   }
-  const response = player.boosting ? 2.6 : target > player.speed ? 1.15 : 3.2;
-  player.speed += clamp((target - player.speed) * response, -26, 15) * dt;
+  const response = player.boosting ? 1.9 : target > player.speed ? 0.85 : 2.6;
+  player.speed += clamp((target - player.speed) * response, -22, 11) * dt;
   if (!racing) player.speed = Math.max(0, player.speed - dt * 20);
   player.s = clamp(player.s + player.speed * dt, 0, routeLength);
 
-  // Lane movement: fast, smooth, readable tilt. No holding to steer.
+  // Lane movement: critically damped spring, quick but smooth with no
+  // snap. Sensitivity stiffens the spring. No holding to steer.
   const targetLateral = LANES[player.lane + 1];
-  const prevLateral = player.lateral;
-  player.lateral = lerp(player.lateral, targetLateral, 1 - Math.pow(0.0000001, dt * (0.55 + steerSensitivity * 0.6)));
-  const lateralVel = dt > 0 ? (player.lateral - prevLateral) / dt : 0;
+  const springK = 55 + steerSensitivity * 75;
+  const springDamp = 2 * Math.sqrt(springK) * 0.96;
+  player.lateralVel += ((targetLateral - player.lateral) * springK - player.lateralVel * springDamp) * dt;
+  player.lateral += player.lateralVel * dt;
+  const lateralVel = player.lateralVel;
   player.steer = clamp(-lateralVel / 9, -1.2, 1.2);
 
   // Jump and ramp airtime.
@@ -1483,31 +1463,32 @@ function updatePlayer(dt) {
   player.sail.visible = true;
   for (const m of player.headMeshes || []) m.visible = true;
   if (!chaseSnapped) { chaseHeading = sample.heading; chaseSnapped = true; }
-  chaseHeading = angleLerp(chaseHeading, sample.heading, 1 - Math.pow(0.02, dt));
+  chaseHeading = angleLerp(chaseHeading, sample.heading, 1 - Math.pow(0.06, dt));
   cameraYaw = chaseHeading;
   const chaseForward = new THREE.Vector3(Math.sin(chaseHeading), 0, Math.cos(chaseHeading));
   const portrait = camera.aspect < 1;
-  const chaseDist = portrait ? 16.5 : 14.5;
-  const chaseHeight = portrait ? 7.6 : 6.8;
+  const speedStretch = clamp(player.speed / 34, 0, 1) * 2.2;
+  const chaseDist = (portrait ? 16.5 : 14.5) + speedStretch;
+  const chaseHeight = (portrait ? 7.6 : 6.8) + speedStretch * 0.35;
   const desiredCam = player.pos.clone().addScaledVector(chaseForward, -chaseDist);
   desiredCam.y = player.pos.y - player.jumpY + chaseHeight;
   desiredCam.y = Math.max(desiredCam.y, groundY(desiredCam.x, desiredCam.z) + 2.4);
   if (chasePos.distanceTo(desiredCam) > 34) chasePos.copy(desiredCam);
-  else chasePos.lerp(desiredCam, 1 - Math.pow(0.0015, dt));
+  else chasePos.lerp(desiredCam, 1 - Math.pow(0.03, dt));
   camera.position.copy(chasePos);
   if (state.shake > 0) {
     camera.position.x += rand(-state.shake, state.shake) * 0.12;
     camera.position.y += rand(-state.shake, state.shake) * 0.09;
     state.shake = Math.max(0, state.shake - dt * 1.8);
   }
-  const lookSample = sampleRoute(Math.min(routeLength, player.s + 16));
-  camera.lookAt(lookSample.x + lookSample.px * player.lateral * 0.55, player.pos.y - player.jumpY + 1.9, lookSample.z + lookSample.pz * player.lateral * 0.55);
+  const lookSample = sampleRoute(Math.min(routeLength, player.s + 22));
+  camera.lookAt(lookSample.x + lookSample.px * player.lateral * 0.5, player.pos.y - player.jumpY + 2.1, lookSample.z + lookSample.pz * player.lateral * 0.5);
 
   $('speed-value').textContent = Math.round(Math.abs(player.speed) * 3.6);
   const windNames = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
   const windDeg = (Math.atan2(Math.sin(state.windAngle), -Math.cos(state.windAngle)) * 180 / Math.PI + 360) % 360;
   $('wind-label').textContent = `Wind ${windNames[Math.round(windDeg / 45) % 8]} · ${state.gust > 0.62 ? 'gusting' : state.gust > 0.32 ? 'steady' : 'soft'}`;
-  $('air-label').textContent = player.airborne ? `Airborne ${player.airTime.toFixed(1)}s` : player.boosting ? 'Boosting!' : player.boostMeter > 25 ? 'Boost ready: hold to boost' : 'Collect shards to boost';
+  $('air-label').textContent = player.airborne ? `Airborne ${player.airTime.toFixed(1)}s` : player.boosting ? 'Boosting!' : player.boostMeter > 25 ? 'Boost ready: hold to boost' : 'Collect shards, fly through rings';
 
   for (const place of Object.values(PLACES)) {
     if (!state.discovered.has(place.name) && Math.hypot(player.pos.x - place.x, player.pos.z - place.z) < place.r + 5) {
@@ -1518,173 +1499,28 @@ function updatePlayer(dt) {
 }
 
 function updateBurrowers(dt) {
+  // Ambient scenery only. Sand maws no longer hunt the racer; their
+  // mounds sit off the racing line and breathe. The one scripted
+  // jump-scare eruption lives in the track obstacles, beside the
+  // track, and never blocks or slows the run.
   for (const enemy of burrowers) {
-    enemy.attackCd = Math.max(0, enemy.attackCd - dt);
-    const dist = enemy.pos.distanceTo(player.pos);
-    const homeDist = Math.hypot(enemy.pos.x - enemy.home.x, enemy.pos.z - enemy.home.z);
-    if (enemy.state === 'dormant') {
-      enemy.mound.scale.y = 1 + Math.sin(state.time * 2.4 + enemy.home.x) * 0.08;
-      // Only close approach wakes a sand maw. No remote/random aggro.
-      if (state.mode === 'playing' && dist < enemy.aggroRadius) {
-        enemy.state = 'emerging';
-        enemy.stateT = 0;
-        enemy.group.visible = true;
-        enemy.mound.visible = false;
-        spawnParticles(enemy.home.clone().add(new THREE.Vector3(0, 0.6, 0)), 60, 0xe8c48a, 6.5, 0.85, -5, 1);
-        showToast('<strong>Something bursts from the sand.</strong> Leave its zone and it will calm down.', 2.8);
-        audio.roar();
-      }
-      continue;
-    }
-    if (enemy.state === 'emerging') {
-      enemy.stateT += dt;
-      const ground = groundY(enemy.pos.x, enemy.pos.z);
-      enemy.pos.y = lerp(ground - 2.6, ground + 0.05, smoothstep(0, 0.72, enemy.stateT));
-      if (enemy.stateT >= 0.72) enemy.state = dist <= enemy.leashRadius ? 'chase' : 'return';
-      continue;
-    }
-    if ((dist > enemy.leashRadius || homeDist > enemy.leashRadius) && enemy.state !== 'return') {
-      enemy.state = 'return';
-      showToast('<strong>The sand maw gives up</strong> and heads back to its zone.', 2.2);
-    }
-    if (enemy.state === 'return') {
-      const desired = Math.atan2(enemy.home.x - enemy.pos.x, enemy.home.z - enemy.pos.z);
-      enemy.heading = angleLerp(enemy.heading, desired, 1 - Math.pow(0.01, dt));
-      if (homeDist >= 2.2) {
-        enemy.pos.x += Math.sin(enemy.heading) * enemy.speed * 0.82 * dt;
-        enemy.pos.z += Math.cos(enemy.heading) * enemy.speed * 0.82 * dt;
-        enemy.pos.y = groundY(enemy.pos.x, enemy.pos.z) + 0.05;
-      }
-      enemy.group.rotation.y = enemy.heading;
-      if (homeDist < 2.2) {
-        enemy.pos.y -= dt * 2.8;
-        if (enemy.pos.y < groundY(enemy.pos.x, enemy.pos.z) - 2.55) {
-          enemy.state = 'dormant';
-          enemy.group.visible = false;
-          enemy.pos.copy(enemy.home); enemy.pos.y -= 2.6;
-          enemy.mound.visible = true;
-        }
-      }
-      continue;
-    }
-    const target = player.pos.clone().add(new THREE.Vector3(Math.sin(player.heading), 0, Math.cos(player.heading)).multiplyScalar(clamp(player.speed * 0.28, 0, 6)));
-    const desiredHeading = Math.atan2(target.x - enemy.pos.x, target.z - enemy.pos.z);
-    enemy.heading = angleLerp(enemy.heading, desiredHeading, 1 - Math.pow(0.01, dt));
-    const speed = enemy.speed;
-    if (enemy.state === 'leap') {
-      enemy.leapT += dt;
-      enemy.vy -= 24 * dt;
-      enemy.pos.y += enemy.vy * dt;
-      enemy.pos.x += Math.sin(enemy.heading) * speed * 1.35 * dt;
-      enemy.pos.z += Math.cos(enemy.heading) * speed * 1.35 * dt;
-      if (enemy.pos.y <= groundY(enemy.pos.x, enemy.pos.z) + 0.05) {
-        enemy.pos.y = groundY(enemy.pos.x, enemy.pos.z) + 0.05;
-        enemy.state = 'chase';
-        enemy.attackCd = 1.6;
-        spawnParticles(enemy.pos.clone().add(new THREE.Vector3(0, 0.4, 0)), 30, 0xe8c48a, 5, 0.65, -5);
-        if (dist < 3.4) spawnParticles(enemy.pos.clone().add(new THREE.Vector3(0, 0.5, 0)), 18, 0xe8c48a, 4, 0.6, -5);
-      }
-    } else {
-      enemy.pos.x += Math.sin(enemy.heading) * speed * dt;
-      enemy.pos.z += Math.cos(enemy.heading) * speed * dt;
-      enemy.pos.y = groundY(enemy.pos.x, enemy.pos.z) + 0.05 + Math.abs(Math.sin(state.time * 7 + enemy.home.x)) * 0.14;
-      if (dist < 9.5 && dist > 3.2 && enemy.attackCd <= 0 && Math.random() < dt * 0.55) {
-        enemy.state = 'leap';
-        enemy.leapT = 0;
-        enemy.vy = 7.0;
-        audio.roar();
-      } else if (dist < 3.0 && enemy.attackCd <= 0) {
-        enemy.attackCd = 1.7;
-      }
-    }
-    enemy.group.rotation.y = enemy.heading;
-    enemy.segments.forEach((seg, i) => { seg.position.y = 0.75 + Math.sin(state.time * 8 - i * 0.85 + enemy.home.x) * 0.13; });
+    enemy.mound.scale.y = 1 + Math.sin(state.time * 2.4 + enemy.home.x) * 0.08;
   }
 }
 
 function updateBirds(dt) {
+  // Ambient scenery only: buzzards circle high over their home landmark
+  // and never dive at the racer.
   for (const bird of buzzards) {
-    bird.attackCd = Math.max(0, bird.attackCd - dt);
-    bird.stateT += dt;
-    const playerHomeDist = Math.hypot(player.pos.x - bird.home.x, player.pos.z - bird.home.z);
-    const playerDist = bird.pos.distanceTo(player.pos);
-    const flap = Math.sin(state.time * (bird.state === 'dive' ? 3 : 5.2) + bird.home.x) * (bird.state === 'dive' ? 0.1 : 0.34);
+    bird.angle += dt * 0.42;
+    const flap = Math.sin(state.time * 5.2 + bird.home.x) * 0.34;
     bird.wings.forEach(({ wing, side }) => { wing.rotation.z = side * flap; });
+    const radius = 15;
+    const target = new THREE.Vector3(bird.home.x + Math.cos(bird.angle) * radius, bird.home.y + Math.sin(state.time * 0.9 + bird.home.z) * 1.4, bird.home.z + Math.sin(bird.angle) * radius);
+    bird.pos.lerp(target, 1 - Math.pow(0.01, dt));
+    bird.group.rotation.y = Math.atan2(-Math.sin(bird.angle), Math.cos(bird.angle)) + Math.PI / 2;
+    bird.group.rotation.x = 0;
     bird.group.rotation.z = 0;
-
-    if (bird.state === 'roost') {
-      bird.angle += dt * 0.42;
-      const radius = 15;
-      const target = new THREE.Vector3(bird.home.x + Math.cos(bird.angle) * radius, bird.home.y + Math.sin(state.time * 0.9 + bird.home.z) * 1.4, bird.home.z + Math.sin(bird.angle) * radius);
-      bird.pos.lerp(target, 1 - Math.pow(0.01, dt));
-      bird.group.rotation.y = Math.atan2(-Math.sin(bird.angle), Math.cos(bird.angle)) + Math.PI / 2;
-      bird.group.rotation.x = 0;
-      if (state.mode === 'playing' && race.phase === 'racing' && playerHomeDist < bird.aggroRadius && playerDist < bird.aggroRadius + 16) {
-        bird.state = 'circle';
-        bird.stateT = 0;
-        showToast('<strong>Buzzards circle overhead.</strong> Leave their zone to calm them.', 3);
-        audio.roar();
-      }
-      continue;
-    }
-
-    if ((playerHomeDist > bird.leashRadius || playerDist > bird.leashRadius + 18) && bird.state !== 'return') {
-      bird.state = 'return';
-      bird.stateT = 0;
-      showToast(`<strong>The ${bird.name.toLowerCase()} gives up</strong> and returns to its zone.`, 2.2);
-    }
-    if (bird.state === 'return') {
-      bird.angle += dt * 0.5;
-      const target = new THREE.Vector3(bird.home.x + Math.cos(bird.angle) * 15, bird.home.y, bird.home.z + Math.sin(bird.angle) * 15);
-      const dir = target.clone().sub(bird.pos);
-      if (dir.length() > 0.1) bird.pos.addScaledVector(dir.normalize(), Math.min(dir.length(), dt * 24));
-      bird.group.rotation.y = Math.atan2(dir.x, dir.z);
-      bird.group.rotation.x = -0.08;
-      if (Math.hypot(bird.pos.x - bird.home.x, bird.pos.z - bird.home.z) < 19 && Math.abs(bird.pos.y - bird.home.y) < 3) {
-        bird.state = 'roost';
-        bird.stateT = 0;
-      }
-      continue;
-    }
-
-    if (bird.state === 'circle') {
-      bird.center.lerp(player.pos, 1 - Math.pow(0.08, dt));
-      bird.angle += dt * 0.58;
-      const radius = 20;
-      const target = new THREE.Vector3(bird.center.x + Math.cos(bird.angle) * radius, player.pos.y + 15, bird.center.z + Math.sin(bird.angle) * radius);
-      bird.pos.lerp(target, 1 - Math.pow(0.001, dt));
-      bird.group.rotation.y = Math.atan2(-Math.sin(bird.angle), Math.cos(bird.angle)) + Math.PI / 2;
-      bird.group.rotation.x = 0;
-      if (bird.stateT > 2.8 && bird.attackCd <= 0) {
-        bird.state = 'dive';
-        bird.stateT = 0;
-        bird.diveTarget = player.pos.clone().add(new THREE.Vector3(Math.sin(player.heading), 0, Math.cos(player.heading)).multiplyScalar(player.speed * 0.45));
-        audio.roar();
-      }
-    } else if (bird.state === 'dive') {
-      const target = bird.diveTarget.clone().add(new THREE.Vector3(0, 1.25, 0));
-      const dir = target.clone().sub(bird.pos);
-      const dist = dir.length();
-      bird.pos.addScaledVector(dir.normalize(), dt * 26);
-      bird.group.rotation.y = Math.atan2(dir.x, dir.z);
-      bird.group.rotation.x = 0.48;
-      if (dist < 2.2 || bird.stateT > 1.65) {
-        
-        bird.state = 'climb';
-        bird.stateT = 0;
-        bird.attackCd = 3.4;
-      }
-    } else if (bird.state === 'climb') {
-      bird.group.rotation.x = -0.32;
-      bird.pos.y += dt * 12;
-      bird.pos.x += Math.sin(bird.group.rotation.y) * dt * 14;
-      bird.pos.z += Math.cos(bird.group.rotation.y) * dt * 14;
-      if (bird.stateT > 1.7) {
-        bird.state = 'circle';
-        bird.stateT = 0;
-        bird.group.rotation.x = 0;
-      }
-    }
   }
 }
 function updateTornadoes(dt) {
@@ -1704,21 +1540,8 @@ function updateTornadoes(dt) {
     });
   }
 }
-function updateCacti(dt) {
-  for (const cactus of cacti) {
-    cactus.cooldown -= dt;
-    if (!cactus.shooter) continue;
-    const dist = Math.hypot(player.pos.x - cactus.x, player.pos.z - cactus.z);
-    if (state.mode !== 'playing' || dist < 6 || dist > cactus.range || cactus.cooldown > 0) continue;
-    cactus.cooldown = rand(3.4, 5.6);
-    const from = new THREE.Vector3(cactus.x, cactus.y + 2.25 * cactus.scale, cactus.z);
-    spawnParticles(from, 7, 0xd8f3b0, 1.6, 0.35, 0);
-    setTimeout(() => {
-      const stillInRange = Math.hypot(player.pos.x - cactus.x, player.pos.z - cactus.z) <= cactus.range + 2;
-      if (state.mode === 'playing' && stillInRange) fireSpike(from, player.pos.clone());
-    }, 320);
-  }
-}
+// Cacti are scenery and never shoot. No-op kept for the frame loop.
+function updateCacti() {}
 // Boost: the old gust dash, now the race boost. Shift on desktop.
 // 2.15 s recharge, short burst of speed.
 
@@ -2000,7 +1823,7 @@ function animate() {
 // hundreds of tiny meshes twice. Keep shadows on the big shapes (palms,
 // tents, columns, tower, cave shells, oasis rims) and turn them off for
 // anything smaller than ~0.9 units. Runs after landmarks are built, before
-// the player and enemies exist, so hero/enemy shadows are untouched.
+// the player exists, so hero shadows are untouched.
 function pruneSmallShadows() {
   scene.traverse((obj) => {
     if (!obj.isMesh || !obj.castShadow || !obj.geometry) return;
@@ -2022,43 +1845,48 @@ function pruneSmallShadows() {
 // the race (any rank); that unlocks the next level. Progress is saved
 // on the device. The home screen does not list levels: they live in
 // the Single Player zone, locked levels shown locked.
-// Linear runner levels: each is one forward route from start to finish
-// through the landmarks, mostly straight with gentle bends. No laps,
-// no circuits. Finishing unlocks the next level.
+// Linear runner levels: each is one long forward route from start to
+// finish. Long straights with wide, gentle bends between them, no laps
+// and no tight circuits. Routes are serpentines through the landmark
+// bands of the shared desert, rotated and offset per level so each run
+// passes its own terrain: oasis water, bone field, ruins, cave mouths,
+// glass dunes, watchtower, tornado plain, ridge. Tutorial runs about
+// 35 seconds, later levels about 50 to 75 seconds. Finishing unlocks
+// the next level. Accent colours the pennants, chevrons and rings.
 const LEVELS = [
-  { id: 'tutorial-camp-run', level: 0, name: 'Tutorial: Camp Run', terrain: 'Camp flats', difficulty: 'Tutorial', baseSpeed: 16.5, aiScale: 0.8, obstacleDensity: 0.45, enemyEvery: 105,
-    blurb: 'Learn the run: flick to change lane, flick up to jump, hold to boost.',
-    route: [[34,152],[12,112],[20,72],[-8,50],[-38,38],[-56,6],[-58,-18],[-34,-50]] },
-  { id: 'oasis-loop', level: 1, name: 'Oasis Run', terrain: 'Oasis water run', difficulty: 'Easy', baseSpeed: 17.5, aiScale: 0.86, obstacleDensity: 0.7, enemyEvery: 120,
-    blurb: 'Skim Sun Oasis, cross the flats and finish past Mirage Oasis.',
-    route: [[-104,122],[-72,86],[-38,38],[-58,-18],[-24,-46],[24,-50],[58,-42],[98,-64]] },
-  { id: 'bone-field-slalom', level: 2, name: 'Bone Field Dash', terrain: 'Bone field', difficulty: 'Easy', baseSpeed: 18, aiScale: 0.88, obstacleDensity: 0.95, enemyEvery: 110,
-    blurb: 'Weave the giant ribs and dive to Palm Oasis.',
-    route: [[86,128],[48,92],[8,66],[-38,38],[-70,20],[-104,44],[-128,2],[-132,-38]] },
-  { id: 'ruins-tight-turns', level: 3, name: 'Ruins Sprint', terrain: 'Ruins', difficulty: 'Medium', baseSpeed: 18.5, aiScale: 0.9, obstacleDensity: 1.0, enemyEvery: 100,
-    blurb: 'Thread the broken columns, then sprint east.',
-    route: [[-96,96],[-52,64],[-12,34],[4,-8],[34,-30],[58,-42],[92,-24],[132,10]] },
-  { id: 'cave-mouth-run', level: 4, name: 'Cave Mouth Run', terrain: 'Sand caves', difficulty: 'Medium', baseSpeed: 19, aiScale: 0.91, obstacleDensity: 1.05, enemyEvery: 95,
-    blurb: 'Salt, Hollow and Whisper cave mouths in one long run.',
-    route: [[150,40],[138,-108],[80,-128],[16,-164],[-52,-140],[-118,-102],[-150,-60]] },
-  { id: 'glass-dunes-sprint', level: 5, name: 'Glass Dunes Sprint', terrain: 'Glass dunes', difficulty: 'Medium', baseSpeed: 20, aiScale: 0.92, obstacleDensity: 1.0, enemyEvery: 90,
-    blurb: 'Fast straights, big ramps, shard lines over the glass.',
-    route: [[-168,118],[-142,66],[-108,86],[-70,52],[-38,38],[-58,-18],[-30,-64]] },
-  { id: 'watchtower-spiral', level: 6, name: 'Watchtower Run', terrain: 'Watchtower', difficulty: 'Hard', baseSpeed: 20.5, aiScale: 0.94, obstacleDensity: 1.15, enemyEvery: 85,
-    blurb: 'Past the tower, through the outskirts, down to Mirage.',
-    route: [[-70,140],[-20,108],[20,72],[48,34],[78,58],[96,20],[70,-30],[58,-42],[96,-80]] },
-  { id: 'tornado-plain', level: 7, name: 'Tornado Plain', terrain: 'Tornado plain', difficulty: 'Hard', baseSpeed: 21, aiScale: 0.95, obstacleDensity: 1.1, enemyEvery: 80,
-    blurb: 'Cross the plain where tornadoes cut the track.',
-    route: [[-150,-20],[-104,30],[-52,66],[0,88],[52,70],[96,96],[132,96],[160,52]] },
-  { id: 'ridge-climb', level: 8, name: 'Ridge Descent', terrain: 'East ridge', difficulty: 'Hard', baseSpeed: 21.5, aiScale: 0.96, obstacleDensity: 1.2, enemyEvery: 75,
-    blurb: 'Down from Ember Outpost, over the ridge, home to Sun Oasis.',
-    route: [[160,140],[132,96],[96,60],[48,34],[20,72],[-8,40],[-38,38],[-70,0],[-58,-18]] },
-  { id: 'cave-and-crown', level: 9, name: 'Cave and Crown', terrain: 'Caves and ruins', difficulty: 'Expert', baseSpeed: 22.5, aiScale: 0.98, obstacleDensity: 1.35, enemyEvery: 68,
-    blurb: 'Every cave mouth, then the ruins crown.',
-    route: [[-150,-60],[-118,-102],[-60,-128],[16,-164],[70,-132],[138,-108],[110,-52],[58,-42],[4,-8],[40,30]] },
-  { id: 'storm-grand-prix', level: 10, name: 'Storm Final', terrain: 'Full desert', difficulty: 'Expert', baseSpeed: 23.5, aiScale: 1.0, obstacleDensity: 1.5, enemyEvery: 60,
-    blurb: 'The whole desert in one run. Everything you have learned.',
-    route: [[-168,118],[-142,66],[-104,122],[-38,38],[20,72],[48,34],[96,20],[58,-42],[4,-8],[-58,-18],[-118,-102],[-60,-150],[16,-164]] },
+  { id: 'tutorial-camp-run', level: 0, name: 'Tutorial: Camp Run', terrain: 'Camp flats', difficulty: 'Tutorial', baseSpeed: 16.5, aiScale: 0.8, obstacleDensity: 0.5, accent: 0xff8c42,
+    blurb: 'Learn the run: flick to change lane, flick up to jump, hold to boost. Hit ramps, fly through gold rings.',
+    route: [[-25,-139],[13,-53],[26,40],[62,127],[62,147],[51,163],[32,169],[13,163],[1,147],[-33,60],[-55,-31],[-86,-119]] },
+  { id: 'oasis-loop', level: 1, name: 'Oasis Run', terrain: 'Oasis water run', difficulty: 'Easy', baseSpeed: 17.5, aiScale: 0.86, obstacleDensity: 0.65, accent: 0x35c4e8,
+    blurb: 'Long straights past Palm, Mirage and Sun Oasis. Ramp the water, ring the air.',
+    route: [[98,-116],[17,-85],[-67,-64],[-148,-32],[-163,-21],[-169,-4],[-163,14],[-148,25],[-129,24],[-48,-6],[33,-37],[117,-59],[136,-59],[151,-48],[157,-31],[151,-13],[137,-2],[52,18],[-27,55],[-110,81]] },
+  { id: 'bone-field-slalom', level: 2, name: 'Bone Field Dash', terrain: 'Bone field', difficulty: 'Easy', baseSpeed: 18, aiScale: 0.88, obstacleDensity: 0.8, accent: 0xf4ead2,
+    blurb: 'Sweep past the giant ribs and Palm Oasis on wide open straights.',
+    route: [[-141,-53],[-82,18],[-9,75],[55,140],[72,149],[91,146],[104,132],[107,113],[98,96],[26,39],[-34,-31],[-98,-97],[-107,-114],[-104,-133],[-90,-146],[-71,-149],[-54,-141],[12,-78],[70,-6],[142,52]] },
+  { id: 'ruins-tight-turns', level: 3, name: 'Ruins Sprint', terrain: 'Ruins', difficulty: 'Medium', baseSpeed: 18.5, aiScale: 0.9, obstacleDensity: 0.85, accent: 0xfff3cf,
+    blurb: 'Thread the broken crown, then keep sprinting. Barriers and big air.',
+    route: [[-31,-160],[26,-83],[87,-7],[148,67],[155,86],[150,105],[135,117],[115,118],[98,107],[30,38],[-14,-50],[-82,-120],[-98,-131],[-118,-130],[-133,-118],[-139,-99],[-132,-81],[-67,-8],[-18,76],[48,147]] },
+  { id: 'cave-mouth-run', level: 4, name: 'Cave Mouth Run', terrain: 'Sand caves', difficulty: 'Medium', baseSpeed: 19, aiScale: 0.91, obstacleDensity: 0.9, accent: 0xc9a7ff,
+    blurb: 'Hollow and Whisper cave mouths on one long run. Watch the sand beside the track.',
+    route: [[-2,-161],[52,-102],[107,-44],[160,16],[167,33],[164,50],[150,62],[133,64],[117,56],[63,-4],[1,-55],[-45,-122],[-61,-130],[-78,-128],[-92,-116],[-95,-99],[-88,-82],[-34,-23],[16,40],[74,95],[82,111],[78,129],[65,141],[47,143],[31,134],[-22,74],[-77,16],[-131,-43]] },
+  { id: 'glass-dunes-sprint', level: 5, name: 'Glass Dunes Sprint', terrain: 'Glass dunes', difficulty: 'Medium', baseSpeed: 20, aiScale: 0.92, obstacleDensity: 0.9, accent: 0xb8f3ff,
+    blurb: 'Fast straights, ramp chains and shard arcs over the glass.',
+    route: [[107,-112],[23,-101],[-58,-69],[-143,-60],[-159,-51],[-166,-34],[-163,-16],[-149,-4],[-130,-2],[-49,-27],[35,-39],[119,-53],[138,-51],[151,-38],[155,-20],[147,-3],[131,6],[46,15],[-35,39],[-118,57],[-135,66],[-142,83],[-138,101],[-125,114],[-106,116],[-21,107],[61,86],[143,65]] },
+  { id: 'watchtower-spiral', level: 6, name: 'Watchtower Run', terrain: 'Watchtower', difficulty: 'Hard', baseSpeed: 20.5, aiScale: 0.94, obstacleDensity: 1.0, accent: 0xffb454,
+    blurb: 'Past the tower and Ember Outpost, down to Mirage. Rings reward the brave line.',
+    route: [[-138,-99],[-107,-14],[-86,73],[-60,159],[-49,175],[-31,181],[-12,176],[-1,160],[0,141],[-24,54],[-54,-31],[-79,-117],[-78,-136],[-67,-152],[-49,-157],[-30,-151],[-20,-135],[2,-48],[32,37],[59,123],[70,139],[88,145],[106,140],[118,124],[118,105],[90,20],[63,-66],[40,-153]] },
+  { id: 'tornado-plain', level: 7, name: 'Tornado Plain', terrain: 'Tornado plain', difficulty: 'Hard', baseSpeed: 21, aiScale: 0.95, obstacleDensity: 1.0, accent: 0xffe2a8,
+    blurb: 'Five long straights across the plain. Tornado crossings are rare and readable.',
+    route: [[-102,-116],[-102,-41],[-110,34],[-110,109],[-105,125],[-92,136],[-74,137],[-60,127],[-54,111],[-55,36],[-46,-39],[-46,-114],[-41,-130],[-26,-140],[-9,-140],[5,-129],[10,-112],[7,-37],[5,38],[2,113],[7,129],[20,140],[37,141],[52,131],[58,115],[65,40],[55,-36],[65,-110],[71,-127],[86,-136],[103,-136],[117,-125],[121,-108],[123,-33],[126,42],[114,117]] },
+  { id: 'ridge-climb', level: 8, name: 'Ridge Descent', terrain: 'East ridge', difficulty: 'Hard', baseSpeed: 21.5, aiScale: 0.96, obstacleDensity: 1.05, accent: 0xff8c42,
+    blurb: 'Down from Ember Outpost, past the tower, home to Sun Oasis.',
+    route: [[-175,44],[-110,91],[-41,131],[23,179],[40,184],[57,178],[67,163],[67,145],[56,131],[-5,78],[-77,42],[-142,-4],[-153,-19],[-154,-36],[-144,-51],[-127,-57],[-110,-52],[-41,-11],[24,36],[89,83],[106,88],[123,82],[133,67],[132,49],[121,35],[60,-18],[-8,-59],[-77,-100],[-88,-114],[-88,-132],[-78,-147],[-61,-153],[-44,-148],[22,-102],[85,-54],[154,-13]] },
+  { id: 'cave-and-crown', level: 9, name: 'Cave and Crown', terrain: 'Caves and ruins', difficulty: 'Expert', baseSpeed: 22.5, aiScale: 0.98, obstacleDensity: 1.15, accent: 0x8ee8ff,
+    blurb: 'Every cave mouth, then the ruins crown. Long, fast, clean lines only.',
+    route: [[119,-123],[126,-41],[116,40],[120,122],[115,139],[101,150],[83,150],[68,139],[62,122],[71,40],[67,-41],[61,-123],[56,-140],[41,-150],[23,-150],[9,-140],[3,-123],[2,-41],[7,41],[4,122],[-1,140],[-15,150],[-33,150],[-48,140],[-54,123],[-44,41],[-57,-41],[-55,-122],[-60,-139],[-75,-150],[-93,-150],[-105,-139],[-105,-122],[-94,-40],[-114,41],[-104,123]] },
+  { id: 'storm-grand-prix', level: 10, name: 'Storm Final', terrain: 'Full desert', difficulty: 'Expert', baseSpeed: 23.5, aiScale: 1.0, obstacleDensity: 1.25, accent: 0xffd166,
+    blurb: 'The whole desert in one long run. Everything you have learned.',
+    route: [[-186,5],[-147,66],[-104,123],[-56,177],[-43,187],[-26,186],[-13,176],[-8,160],[-13,145],[-49,82],[-104,33],[-143,-27],[-148,-43],[-143,-59],[-130,-69],[-113,-69],[-100,-60],[-50,-7],[-19,59],[30,112],[43,122],[60,121],[73,111],[78,95],[73,80],[22,28],[-21,-29],[-56,-92],[-62,-108],[-57,-124],[-44,-134],[-27,-134],[-13,-125],[27,-65],[81,-16],[116,47],[130,57],[146,56],[160,46],[165,30],[159,15],[115,-42],[79,-104],[30,-157]] },
 ];
 const TRACKS = LEVELS;
 const PROGRESS_KEY = 'dune-wanderer-unlocked-level';
@@ -2179,66 +2007,95 @@ function seededRng(seedText) {
   return () => { h = Math.imul(h ^ (h >>> 15), 2246822507); h ^= h >>> 13; return ((h >>> 0) % 100000) / 100000; };
 }
 
-// Obstacles, enemies and collectibles laid out by distance along the
-// linear route. Deterministic per level. Hazards stumble, never kill;
-// enemies fall to a boost hit or a landing from above.
+// Obstacles and collectibles laid out by distance along the linear
+// route. Deterministic per level. Clean racing patterns only: barrier
+// rows with an open lane, sand pits, ramp chains, aerial gold rings,
+// boost pads, rare narrow posts and rare tornado crossings. There is
+// always a clean line. No enemies litter the track; at most one or two
+// scripted jump-scare eruptions sit beside the track in later levels,
+// visual only, never blocking or slowing the run.
 function buildTrackObstacles() {
   trackObstacles = [];
   const rng = seededRng(currentTrack.id);
   const density = currentTrack.obstacleDensity;
   const finishS = routeLength - 12;
   const add = (type, sDist, lane, extra = {}) => {
-    const lateral = LANES[lane + 1] + (extra.lateralJitter || 0);
+    const lateral = extra.lateral ?? (LANES[lane + 1] + (extra.lateralJitter || 0));
     const pt = routePoint(sDist, lateral);
-    trackObstacles.push({ type, s: sDist, lane, lateral, x: pt.x, z: pt.z, heading: pt.heading, r: extra.r || 1.6, cd: 0, active: true, y: extra.y || 0, phase: rng() * Math.PI * 2 });
+    trackObstacles.push({ type, s: sDist, lane, lateral, x: pt.x, z: pt.z, heading: pt.heading, r: extra.r || 1.6, cd: 0, active: true, y: extra.y || 0, phase: rng() * Math.PI * 2, triggered: false });
   };
-  // Obstacle patterns. Barrier rows are jumpable or leave a lane open,
-  // so the run never walls the player in.
-  let sDist = 62;
+  const shardArc = (s0, lane, peak = 3.1) => {
+    for (let k = 0; k < 5; k++) add('shard', s0 + k * 4.2, lane, { y: peak - Math.abs(k - 2) * 0.55, r: 2 });
+  };
+  // Pattern cycle weighted to ramps and air: ramp chain, barrier,
+  // ramp + ring, sand pit, boost, barrier, ramp chain, posts.
+  let sDist = 78;
   let pattern = 0;
-  const cycle = [0.34, 0.5, 0.76, 0.64, 0.1, 0.34, 0.96, 0.86, 0.5, 0.76];
-  const offset = currentTrack.level % 2;
-  while (sDist < finishS - 40) {
+  const cycle = ['rampChain', 'barrier', 'rampRing', 'gap', 'boost', 'barrier', 'rampChain', 'posts', 'rampRing', 'barrier'];
+  const offset = currentTrack.level % 3;
+  while (sDist < finishS - 55) {
     const lane = Math.floor(rng() * 3) - 1;
-    const pick = cycle[(pattern + offset) % cycle.length];
-    if (pick < 0.24) {
-      add(rng() < 0.5 ? 'rock' : 'cactus', sDist, lane);
-      if (density > 0.9 && rng() < 0.6) add(rng() < 0.5 ? 'post' : 'rock', sDist + 7, lane === 1 ? -1 : lane + 1);
-    } else if (pick < 0.44) {
-      // Barrier row: two lanes blocked, one open, all jumpable.
+    const kind = cycle[(pattern + offset) % cycle.length];
+    if (kind === 'rampChain') {
+      // Two or three ramps in a row, same or neighbouring lane, with a
+      // gold ring over the last launch and shard arcs in the air.
+      const chain = density > 0.95 && rng() < 0.55 ? 3 : 2;
+      let chainLane = lane;
+      for (let c = 0; c < chain; c++) {
+        add('ramp', sDist + c * 30, chainLane, { r: 2.6 });
+        shardArc(sDist + c * 30 + 8, chainLane);
+        if (c < chain - 1 && rng() < 0.5) chainLane = clamp(chainLane + (rng() < 0.5 ? -1 : 1), -1, 1);
+      }
+      add('ring', sDist + (chain - 1) * 30 + 15, chainLane, { y: 3.3, r: 2.4 });
+      sDist += chain * 30 + 14;
+    } else if (kind === 'rampRing') {
+      add('ramp', sDist, lane, { r: 2.6 });
+      shardArc(sDist + 8, lane);
+      add('ring', sDist + 15, lane, { y: 3.3, r: 2.4 });
+      if (rng() < 0.45) add('ring', sDist + 34, clamp(lane + (rng() < 0.5 ? -1 : 1), -1, 1), { y: 2.6, r: 2.4 });
+      sDist += 48;
+    } else if (kind === 'barrier') {
+      // Two lanes blocked, one open, all jumpable. Shard arc rewards
+      // jumping a blocked lane; a ring sometimes hangs over the jump.
       const open = Math.floor(rng() * 3) - 1;
       for (const l of [-1, 0, 1]) if (l !== open) add('barrier', sDist, l);
-      // Shard arc rewards jumping the blocked lane.
-      for (let k = -2; k <= 2; k++) add('shard', sDist + k * 3.4, open === 0 ? 1 : 0, { y: 2.1 - Math.abs(k) * 0.45, r: 2 });
-    } else if (pick < 0.58) {
-      add('ramp', sDist, lane, { r: 2.6 });
-      for (let k = 0; k < 5; k++) add('shard', sDist + 9 + k * 4, lane, { y: 2.6 - Math.abs(k - 2) * 0.55, r: 2 });
-    } else if (pick < 0.7) {
+      shardArc(sDist - 8, open === 0 ? 1 : 0, 2.6);
+      if (rng() < 0.4) add('ring', sDist + 13, open === 0 ? -1 : 0, { y: 2.7, r: 2.4 });
+      sDist += 44;
+    } else if (kind === 'gap') {
       add('gap', sDist, 0, { r: 3.2 });
-      for (let k = -1; k <= 1; k++) add('shard', sDist + k * 4, lane, { y: 2.2 - Math.abs(k) * 0.5, r: 2 });
-    } else if (pick < 0.82) {
+      shardArc(sDist - 8, lane, 2.5);
+      sDist += 44;
+    } else if (kind === 'boost') {
       add('boost', sDist, lane, { r: 3 });
-    } else if (pick < 0.92 && currentTrack.level >= 4) {
-      add('tornado', sDist, lane, { r: 2.8 });
-    } else {
-      add('post', sDist, lane);
-      add('post', sDist + 8, -lane);
+      for (let k = 0; k < 4; k++) add('shard', sDist + 7 + k * 3.8, lane, { y: 0.95, r: 2 });
+      sDist += 40;
+    } else { // posts: rare, narrow, readable, always a wide clean lane
+      if (currentTrack.level >= 4 && rng() < 0.35) {
+        add('tornado', sDist, lane, { r: 2.8 });
+      } else {
+        add('post', sDist, lane);
+        add('post', sDist + 11, -lane);
+      }
+      sDist += 42;
     }
     pattern++;
-    sDist += clamp(42 / density, 25, 52) * (0.85 + rng() * 0.3);
-  }
-  // Enemies on the line: sand maws, swooping buzzards, spike cacti
-  // that walk the track. Boost through them or land on them.
-  const enemyTypes = ['maw', 'buzzard', 'spiker'];
-  let e = 0;
-  for (let es = 82; es < finishS - 35; es += currentTrack.enemyEvery * (0.85 + rng() * 0.35)) {
-    const lane = Math.floor(rng() * 3) - 1;
-    add(enemyTypes[e++ % enemyTypes.length], es, lane, { r: 1.8 });
+    sDist += clamp(20 / density, 12, 30) * (0.9 + rng() * 0.25);
   }
   // Shard lines reward the racing line between patterns.
-  for (let ss = 48; ss < finishS - 25; ss += 54 + rng() * 26) {
+  for (let ss = 52; ss < finishS - 30; ss += 68 + rng() * 30) {
     const lane = Math.floor(rng() * 3) - 1;
-    for (let k = 0; k < 5; k++) add('shard', ss + k * 3.6, lane, { y: 0.95, r: 2 });
+    for (let k = 0; k < 5; k++) add('shard', ss + k * 3.8, lane, { y: 0.95, r: 2 });
+  }
+  // Rare jump scare: a sand maw erupts beside the track, telegraphed by
+  // a dust mound, purely visual. Later levels only, once (twice in the
+  // final). It never blocks, slows or scores.
+  if (currentTrack.level >= 4) {
+    const scares = currentTrack.level >= 10 ? [0.42, 0.74] : [0.55];
+    for (const frac of scares) {
+      const side = rng() < 0.5 ? -1 : 1;
+      add('scare', routeLength * frac, side, { lateral: side * 13.5, r: 3 });
+    }
   }
   trackObstacles.sort((a, b) => a.s - b.s);
 }
@@ -2248,7 +2105,7 @@ function buildTrackSurface(dummy) {
   // Packed darker-sand ribbon along the open linear route: carved
   // banks, cream edge lines, stone edging, marker posts with pennants
   // and rope, gold direction chevrons. Merged/instanced, few draws.
-  const halfWidth = 7.6;
+  const halfWidth = 8.6;
   const step = 2; // routeSamples are ~2 m apart; use every other one
   const frames = routeSamples.filter((_, i) => i % step === 0 || i === routeSamples.length - 1);
   const columns = [
@@ -2293,7 +2150,7 @@ function buildTrackSurface(dummy) {
   };
   const every = (meters) => routeSamples.filter((f, i) => i % Math.max(1, Math.round(meters / 2)) === 0);
   const stones = [];
-  for (const f of every(9)) for (const side of [-1, 1]) stones.push({ f, side });
+  for (const f of every(13)) for (const side of [-1, 1]) stones.push({ f, side });
   place(stones, new THREE.DodecahedronGeometry(0.55, 0),
     new THREE.MeshStandardMaterial({ color: 0x8a6a4a, roughness: 1, flatShading: true }),
     ({ f, side }) => {
@@ -2302,7 +2159,7 @@ function buildTrackSurface(dummy) {
       dummy.rotation.set(0.3, f.s, 0.2); dummy.scale.setScalar(1);
     });
   const posts = [];
-  for (const f of every(26)) for (const side of [-1, 1]) posts.push({ f, side });
+  for (const f of every(34)) for (const side of [-1, 1]) posts.push({ f, side });
   place(posts, new THREE.CylinderGeometry(0.09, 0.12, 2.6, 7), materials.darkWood,
     ({ f, side }) => {
       const x = f.x + f.px * side * (halfWidth + 1.5), z = f.z + f.pz * side * (halfWidth + 1.5);
@@ -2310,7 +2167,7 @@ function buildTrackSurface(dummy) {
       dummy.rotation.set(0, 0, 0); dummy.scale.setScalar(1);
     });
   place(posts, new THREE.PlaneGeometry(1.25, 0.62),
-    new THREE.MeshStandardMaterial({ color: 0xff8c42, side: THREE.DoubleSide, roughness: 0.85, emissive: 0x5a2400, emissiveIntensity: 0.3 }),
+    new THREE.MeshStandardMaterial({ color: currentTrack.accent, side: THREE.DoubleSide, roughness: 0.85, emissive: currentTrack.accent, emissiveIntensity: 0.22 }),
     ({ f, side }) => {
       const x = f.x + f.px * side * (halfWidth + 1.5), z = f.z + f.pz * side * (halfWidth + 1.5);
       dummy.position.set(x, groundY(x, z) + 2.35, z);
@@ -2332,7 +2189,7 @@ function buildTrackSurface(dummy) {
     new THREE.BufferGeometry().setFromPoints(ropePts),
     new THREE.LineBasicMaterial({ color: 0x6a4a2a }));
   trackGroup.add(rope);
-  const chevrons = every(30);
+  const chevrons = every(38);
   const chevGeo = new THREE.ConeGeometry(1.5, 3.4, 3);
   chevGeo.rotateX(Math.PI / 2);
   chevGeo.scale(1, 0.08, 1);
@@ -2409,34 +2266,22 @@ function createObstacleMeshes(dummy) {
     inst.castShadow = false; inst.receiveShadow = true;
     trackGroup.add(inst);
   };
-  addInstanced(new THREE.DodecahedronGeometry(1.25, 0),
-    new THREE.MeshStandardMaterial({ color: 0x9a6a44, roughness: 0.97, flatShading: true }),
-    byType('rock'), (o) => {
-      dummy.position.set(o.x, groundY(o.x, o.z) + 0.55, o.z);
-      dummy.rotation.set(0.4, o.heading, 0.2); dummy.scale.set(1.25, 0.95, 1.1);
-    });
-  const cactusGeo = new THREE.CapsuleGeometry(0.42, 2.0, 3, 7);
-  cactusGeo.translate(0, 1.35, 0);
-  addInstanced(cactusGeo, materials.cactus, byType('cactus'), (o) => {
-    dummy.position.set(o.x, groundY(o.x, o.z), o.z);
-    dummy.rotation.set(0, o.heading, 0); dummy.scale.setScalar(1.15);
-  });
   // Wooden barrier with red stripes: jump it or take the open lane.
-  addInstanced(new THREE.BoxGeometry(3.4, 1.5, 0.4),
+  addInstanced(new THREE.BoxGeometry(3.8, 1.5, 0.4),
     new THREE.MeshStandardMaterial({ color: 0xb84a39, roughness: 0.85, emissive: 0x3a0d08, emissiveIntensity: 0.35 }),
     byType('barrier'), (o) => {
       dummy.position.set(o.x, groundY(o.x, o.z) + 0.95, o.z);
       dummy.rotation.set(0, o.heading, 0); dummy.scale.setScalar(1);
     });
   // Sand pit gap across the track: jump it or bog down.
-  const gapGeo = new THREE.PlaneGeometry(15, 6);
+  const gapGeo = new THREE.PlaneGeometry(17, 6);
   gapGeo.rotateX(-Math.PI / 2);
   addInstanced(gapGeo, new THREE.MeshStandardMaterial({ color: 0x2e1c0e, roughness: 1 }),
     byType('gap'), (o) => {
       dummy.position.set(o.x, groundY(o.x, o.z) + 0.3, o.z);
       dummy.rotation.set(0, o.heading, 0); dummy.scale.setScalar(1);
     });
-  const rampGeo = new THREE.BoxGeometry(4.6, 0.5, 5.2);
+  const rampGeo = new THREE.BoxGeometry(5.2, 0.5, 5.6);
   addInstanced(rampGeo, new THREE.MeshStandardMaterial({ color: 0xe8a34c, roughness: 0.85, emissive: 0x6a3400, emissiveIntensity: 0.35 }),
     byType('ramp'), (o) => {
       dummy.position.set(o.x, groundY(o.x, o.z) + 0.85, o.z);
@@ -2469,29 +2314,41 @@ function createObstacleMeshes(dummy) {
       dummy.position.set(o.x, groundY(o.x, o.z) + o.y + 0.6, o.z);
       dummy.rotation.set(0, o.phase, 0); dummy.scale.set(1, 1.5, 1);
     });
-  // Enemies: sand maw mound, swooping buzzard, walking spike cactus.
-  const mawGeo = new THREE.SphereGeometry(1.5, 12, 8);
-  mawGeo.scale(1, 0.62, 1.25);
-  addInstanced(mawGeo, new THREE.MeshStandardMaterial({ color: 0x7a4a2e, roughness: 0.95, flatShading: true }),
-    byType('maw'), (o) => {
-      dummy.position.set(o.x, groundY(o.x, o.z) + 0.55, o.z);
-      dummy.rotation.set(0, o.heading + Math.PI, 0); dummy.scale.setScalar(1);
+  // Aerial gold rings: fly through one for boost meter and a burst.
+  addInstanced(new THREE.TorusGeometry(2.25, 0.19, 10, 36),
+    new THREE.MeshStandardMaterial({ color: 0xffd166, emissive: 0xa86a00, emissiveIntensity: 0.9, roughness: 0.3, metalness: 0.35 }),
+    byType('ring'), (o) => {
+      dummy.position.set(o.x, groundY(o.x, o.z) + o.y, o.z);
+      dummy.rotation.set(0, o.heading, 0); dummy.scale.setScalar(1);
     });
-  const buzzGeo = new THREE.ConeGeometry(0.85, 2.6, 8);
-  buzzGeo.rotateX(-Math.PI / 2);
-  buzzGeo.scale(1.9, 0.55, 1);
-  addInstanced(buzzGeo, new THREE.MeshStandardMaterial({ color: 0x4a3428, roughness: 0.9, flatShading: true }),
-    byType('buzzard'), (o) => {
-      dummy.position.set(o.x, groundY(o.x, o.z) + 2.1, o.z);
-      dummy.rotation.set(0, o.heading + Math.PI, 0); dummy.scale.setScalar(1);
-    });
-  const spikerGeo = new THREE.CapsuleGeometry(0.62, 1.7, 3, 8);
-  spikerGeo.translate(0, 1.5, 0);
-  addInstanced(spikerGeo, new THREE.MeshStandardMaterial({ color: 0x2e7a3e, roughness: 0.9, emissive: 0x0d2e14, emissiveIntensity: 0.4 }),
-    byType('spiker'), (o) => {
-      dummy.position.set(o.x, groundY(o.x, o.z), o.z);
-      dummy.rotation.set(0, o.heading + Math.PI, 0); dummy.scale.setScalar(1.15);
-    });
+  // Jump scare: one sand maw beside the track. A dust mound telegraphs
+  // it; the head erupts as the racer passes, then sinks. Visual only.
+  for (const o of byType('scare')) {
+    const group = new THREE.Group();
+    const gy = groundY(o.x, o.z);
+    group.position.set(o.x, gy, o.z);
+    group.rotation.y = o.heading + (o.lateral > 0 ? -Math.PI / 2 : Math.PI / 2);
+    const mound = mesh(new THREE.ConeGeometry(2.6, 1.1, 18), materials.sandDark, 0, 0.4, 0, group);
+    mound.scale.z = 0.8; mound.castShadow = false;
+    const headGroup = new THREE.Group();
+    headGroup.position.y = -3.4;
+    group.add(headGroup);
+    const bodyMat = new THREE.MeshStandardMaterial({ color: 0x7a4a2e, roughness: 0.95, flatShading: true });
+    const head = sphere(1.7, bodyMat, 0, 1.6, 0, headGroup, 16, 12);
+    head.scale.set(1.05, 0.85, 1.2);
+    const jaw = box(2.0, 0.45, 1.7, new THREE.MeshStandardMaterial({ color: 0xd9b77c, roughness: 0.9 }), 0, 0.75, 0.7, headGroup);
+    jaw.rotation.x = 0.35;
+    for (let i = -3; i <= 3; i++) {
+      cone(0.14, 0.7, materials.bone, i * 0.3, 1.15, 1.55, headGroup, 6).rotation.x = Math.PI;
+      cone(0.12, 0.55, materials.bone, i * 0.3, 0.85, 1.45, headGroup, 6);
+    }
+    for (const side of [-1, 1]) sphere(0.2, new THREE.MeshBasicMaterial({ color: 0xffd166 }), side * 0.65, 2.15, 1.35, headGroup, 9, 7).castShadow = false;
+    for (let i = 0; i < 5; i++) cone(0.24, 0.9, materials.darkStone, 0, 2.7 - i * 0.12, 0.4 - i * 0.55, headGroup, 6).rotation.x = -0.35;
+    o.group = group;
+    o.headGroup = headGroup;
+    o.baseY = gy;
+    trackGroup.add(group);
+  }
 }
 function hideObstacle(o) {
   if (!o.inst) return;
@@ -2504,7 +2361,8 @@ function hideObstacle(o) {
 }
 function restoreObstacles() {
   for (const o of trackObstacles) {
-    o.active = true; o.cd = 0;
+    o.active = true; o.cd = 0; o.triggered = false; o.scareT = 0;
+    if (o.headGroup) o.headGroup.position.y = -3.4;
     if (o.inst && o.baseMatrix) {
       o.inst.setMatrixAt(o.instIndex, o.baseMatrix);
       o.inst.instanceMatrix.needsUpdate = true;
@@ -2513,21 +2371,46 @@ function restoreObstacles() {
 }
 
 
-const ENEMY_TYPES = new Set(['maw', 'buzzard', 'spiker']);
 function updateObstacles(dt) {
-  // Idle animation for nearby shards and buzzards, cheap and local.
+  // Idle animation for nearby shards and rings, cheap and local. Only
+  // instances near the racer are touched, so long tracks stay cheap.
   const dummy = updateObstacles.dummy || (updateObstacles.dummy = new THREE.Object3D());
   for (const o of trackObstacles) {
-    if (!o.active || !o.inst) continue;
+    if (!o.active) continue;
     const ds = o.s - player.s;
-    if (ds < -14 || ds > 90) continue;
-    if (o.type === 'shard' || o.type === 'buzzard' || o.type === 'maw' || o.type === 'tornado') {
+    if (o.type === 'scare') {
+      // Telegraph: dust puffs as the racer approaches. Erupt beside the
+      // track as they pass, hold a beat, then sink. Never collides.
+      if (state.mode === 'playing' && race.phase === 'racing') {
+        if (!o.triggered && ds < 42 && ds > 14 && Math.random() < dt * 6) {
+          spawnParticles(new THREE.Vector3(o.x, o.baseY + 0.7, o.z), 8, 0xe8c48a, 3, 0.7, -2);
+        }
+        if (!o.triggered && ds < 13) {
+          o.triggered = true;
+          o.scareT = 0;
+          audio.scare();
+          state.shake = Math.max(state.shake, 0.22);
+          spawnParticles(new THREE.Vector3(o.x, o.baseY + 1, o.z), 90, 0xe8c48a, 8, 1.0, -5, 1);
+          showToast('<strong>Something erupts beside the track!</strong> Keep running.', 2.2);
+        }
+      }
+      if (o.triggered && o.headGroup) {
+        o.scareT = (o.scareT || 0) + dt;
+        const t = o.scareT;
+        const rise = t < 0.45 ? smoothstep(0, 0.45, t) : t < 1.5 ? 1 : Math.max(0, 1 - (t - 1.5) / 0.9);
+        o.headGroup.position.y = -3.4 + rise * 3.9;
+        o.headGroup.rotation.x = Math.sin(Math.min(t, 1.5) * 4) * 0.08 * rise;
+      }
+      continue;
+    }
+    if (!o.inst || ds < -14 || ds > 90) continue;
+    if (o.type === 'shard' || o.type === 'ring' || o.type === 'tornado') {
       dummy.position.copy(o.basePos);
       if (o.type === 'shard') dummy.position.y += Math.sin(state.time * 3 + o.phase) * 0.18;
-      if (o.type === 'buzzard') dummy.position.y += Math.sin(state.time * 2.6 + o.phase) * 0.55;
-      if (o.type === 'maw') dummy.position.y += Math.max(0, Math.sin(state.time * 2.2 + o.phase)) * 0.4;
-      dummy.rotation.set(o.type === 'tornado' ? Math.PI : 0, o.baseRotY + (o.type === 'shard' || o.type === 'tornado' ? state.time * 2.4 : 0), 0);
-      dummy.scale.copy(o.baseScale);
+      if (o.type === 'ring') dummy.position.y += Math.sin(state.time * 2.2 + o.phase) * 0.22;
+      dummy.rotation.set(o.type === 'tornado' ? Math.PI : 0, o.baseRotY + (o.type === 'tornado' ? state.time * 2.4 : Math.sin(state.time * 1.6 + o.phase) * 0.14), 0);
+      const pulse = o.type === 'ring' ? 1 + Math.sin(state.time * 3.4 + o.phase) * 0.05 : 1;
+      dummy.scale.copy(o.baseScale).multiplyScalar(pulse);
       dummy.updateMatrix();
       o.inst.setMatrixAt(o.instIndex, dummy.matrix);
       o.inst.instanceMatrix.needsUpdate = true;
@@ -2535,13 +2418,13 @@ function updateObstacles(dt) {
   }
   if (state.mode !== 'playing' || race.phase !== 'racing') return;
   for (const o of trackObstacles) {
-    if (!o.active) continue;
+    if (!o.active || o.type === 'scare') continue;
     o.cd = Math.max(0, o.cd - dt);
     const ds = o.s - player.s;
     if (ds < -6 || ds > 6) continue;
     const dLat = Math.abs(player.lateral - o.lateral);
     if (o.type === 'shard') {
-      if (Math.abs(ds) < 2.1 && dLat < 1.9 && Math.abs(player.jumpY + 0.6 - o.y) < 1.9) {
+      if (Math.abs(ds) < 2.1 && dLat < 2.0 && Math.abs(player.jumpY + 0.6 - o.y) < 1.9) {
         o.active = false;
         hideObstacle(o);
         player.shards++;
@@ -2551,38 +2434,33 @@ function updateObstacles(dt) {
       }
       continue;
     }
-    if (Math.abs(ds) > 1.8) continue;
-    if (ENEMY_TYPES.has(o.type)) {
-      const height = o.type === 'buzzard' ? 2.7 : 1.8;
-      if (dLat > 1.6 || player.jumpY > height || o.cd > 0) continue;
-      const landingOn = player.airborne && player.vy < 1.5 && player.jumpY > 0.3;
-      if (player.boosting || landingOn || player.speed > currentTrack.baseSpeed + 12) {
+    if (o.type === 'ring') {
+      // Fly through the gold ring: boost meter, speed burst, flash.
+      if (Math.abs(ds) < 2.6 && dLat < 2.5 && Math.abs(player.jumpY + 1.0 - o.y) < 2.3) {
         o.active = false;
         hideObstacle(o);
-        player.defeats++;
-        player.boostMeter = Math.min(100, player.boostMeter + 16);
-        if (landingOn) { player.vy = 8.5; player.jumpY = Math.max(player.jumpY, 0.6); }
-        audio.defeat();
-        spawnParticles(new THREE.Vector3(o.x, groundY(o.x, o.z) + 1.2, o.z), 34, 0xffd166, 6, 0.7, -4);
-        showToast(`<strong>Enemy defeated!</strong> ${player.defeats} down. Boost meter up.`, 1.8);
-      } else if (stumblePlayer('<strong>It got you!</strong> Boost through enemies, or land on them.')) {
-        o.cd = 1.4;
+        player.rings++;
+        player.boostMeter = Math.min(100, player.boostMeter + 30);
+        player.speed = Math.min(player.speed + 6, 40);
+        player.dashT = 0.5;
+        audio.ring();
+        spawnParticles(new THREE.Vector3(o.x, groundY(o.x, o.z) + o.y, o.z), 42, 0xffd166, 6.5, 0.7, -1, 0.7);
+        showToast(`<strong>Ring!</strong> ${player.rings} flown through. Boost up.`, 1.5);
       }
       continue;
     }
-    if (o.cd > 0) continue;
+    if (Math.abs(ds) > 1.8 || o.cd > 0) continue;
     if (o.type === 'ramp') {
-      if (dLat > 2.4 || player.airborne || player.speed < 8) continue;
+      if (dLat > 2.7 || player.airborne || player.speed < 8) continue;
       o.cd = 2;
       player.airborne = true;
       player.airTime = 0;
-      player.vy = 9 + player.speed * 0.24;
+      player.vy = 9.5 + player.speed * 0.26;
       player.speed = Math.min(player.speed + 3, 40);
       spawnParticles(player.pos.clone(), 30, 0xffe2a8, 5, 0.7, -3);
-      showToast('<strong>Ramp launch!</strong> Grab the shard arc.', 1.6);
       audio.jump();
     } else if (o.type === 'boost') {
-      if (dLat > 3) continue;
+      if (dLat > 3.2) continue;
       o.cd = 3;
       gustDash();
       showToast('<strong>Boost pad!</strong>', 1.3);
@@ -2599,22 +2477,61 @@ function updateObstacles(dt) {
       audio.roar();
       spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 1, 0)), 40, 0xffe2a8, 6, 0.8, 1);
       showToast('<strong>Tornado crossing!</strong> Thrown to the next lane.', 1.8);
-    } else { // rock, cactus, barrier, post
-      const clearHeight = o.type === 'barrier' ? 1.45 : o.type === 'cactus' ? 1.9 : o.type === 'post' ? 2.3 : 1.05;
-      if (dLat > 1.55 || player.jumpY > clearHeight) continue;
+    } else { // barrier, post
+      const clearHeight = o.type === 'barrier' ? 1.45 : 2.3;
+      if (dLat > 1.7 || player.jumpY > clearHeight) continue;
       o.cd = 1.4;
-      stumblePlayer(o.type === 'barrier' ? '<strong>Barrier!</strong> Jump it or take the open lane.'
-        : o.type === 'cactus' ? '<strong>Spike cactus!</strong> Speed lost.'
-        : '<strong>Clipped it!</strong> Speed lost.');
+      stumblePlayer(o.type === 'barrier'
+        ? '<strong>Barrier!</strong> Jump it or take the open lane.'
+        : '<strong>Clipped a post!</strong> Speed lost.');
     }
   }
 }
 
 
+function clearSceneryForRoute() {
+  const samples = routeSamples.filter((_, i) => i % 2 === 0);
+  const nearRoute = (x, z, radius) => {
+    for (const sm of samples) {
+      const dx = x - sm.x, dz = z - sm.z;
+      if (dx * dx + dz * dz < radius * radius) return true;
+    }
+    return false;
+  };
+  const dummy = new THREE.Object3D();
+  for (const entry of scatterRegistry) {
+    if (!entry.baseMatrices) {
+      entry.baseMatrices = entry.points.map((_, i) => {
+        const m = new THREE.Matrix4();
+        entry.inst.getMatrixAt(i, m);
+        return m;
+      });
+    }
+    let changed = false;
+    entry.points.forEach((pt, i) => {
+      if (nearRoute(pt.x, pt.z, 10.5)) {
+        dummy.position.set(pt.x, -50, pt.z);
+        dummy.scale.setScalar(0.0001);
+        dummy.rotation.set(0, 0, 0);
+        dummy.updateMatrix();
+        entry.inst.setMatrixAt(i, dummy.matrix);
+      } else {
+        entry.inst.setMatrixAt(i, entry.baseMatrices[i]);
+      }
+      changed = true;
+    });
+    if (changed) entry.inst.instanceMatrix.needsUpdate = true;
+  }
+  for (const prop of clearableProps) {
+    prop.obj.visible = !nearRoute(prop.x, prop.z, prop.clearRadius);
+  }
+}
+
 function selectTrack(id, { reset = true } = {}) {
   const track = TRACKS.find((t) => t.id === id) || TRACKS[0];
   currentTrack = track;
   buildRoute();
+  clearSceneryForRoute();
   try { sessionStorage.setItem('dune-wanderer-track', track.id); } catch { /* private mode */ }
   createRaceTrack();
   document.querySelectorAll('[data-level]').forEach((el) => {
@@ -2657,7 +2574,7 @@ function resetRace() {
   player.jumpY = 0; player.vy = 0; player.airborne = false; player.airTime = 0;
   player.speed = 0; player.steer = 0; player.boosting = false;
   player.boostMeter = 50; player.stumbleT = 0; player.invulnT = 0;
-  player.shards = 0; player.defeats = 0;
+  player.shards = 0; player.rings = 0; player.lateralVel = 0;
   player.dashCd = 0; player.dashT = 0; player.slowT = 0; player.crashCd = 0;
   const sm = sampleRoute(player.s);
   player.pos.set(sm.x, groundY(sm.x, sm.z) + 0.12, sm.z);
@@ -2748,9 +2665,10 @@ function updateCountdownHud() {
 
 const TUTORIAL_HINTS = [
   { s: 16, text: '<strong>You run on your own.</strong> Change lane left or right to dodge.' },
-  { s: 72, text: '<strong>Jump</strong> barriers, sand pits and enemies.' },
-  { s: 132, text: '<strong>Hold boost.</strong> Boosting smashes through enemies.' },
-  { s: 192, text: '<strong>Gold shards refill boost.</strong> Land on enemies to bounce off them.' },
+  { s: 110, text: '<strong>Jump</strong> barriers and sand pits, or take the open lane.' },
+  { s: 230, text: '<strong>Hit a ramp</strong> and fly through the gold ring for boost.' },
+  { s: 380, text: '<strong>Hold boost</strong> on the straights. Shards and rings refill the meter.' },
+  { s: 520, text: '<strong>Nearly there.</strong> Chain the ramps and finish clean.' },
 ];
 function updateRace(dt) {
   if (race.phase === 'countdown') {
@@ -2825,11 +2743,11 @@ function finishRace() {
   }
   $('finish-title').textContent = rank === 1 ? `You win ${currentTrack.name}!` : `Finished ${ordinal(rank)} of ${entries.length}`;
   const par = routeLength / (currentTrack.baseSpeed + 4);
-  const score = player.shards * 100 + player.defeats * 250 + Math.max(0, Math.round((par - race.finishTime) * 40));
-  const grade = race.finishTime <= par * 0.92 && player.defeats >= 2 ? 'S' : race.finishTime <= par ? 'A' : race.finishTime <= par * 1.18 ? 'B' : 'C';
+  const score = player.shards * 100 + player.rings * 300 + Math.max(0, Math.round((par - race.finishTime) * 40));
+  const grade = race.finishTime <= par * 0.92 && player.rings >= 3 ? 'S' : race.finishTime <= par ? 'A' : race.finishTime <= par * 1.18 ? 'B' : 'C';
   race.score = score; race.grade = grade;
   $('finish-time').textContent = `Time ${formatTime(race.finishTime)} · Rank ${ordinal(rank)} · Grade ${grade}`;
-  $('finish-laps').textContent = `Score ${score} · ${player.shards} sun shards · ${player.defeats} enemies defeated · ${Math.round(routeLength)} m run`;
+  $('finish-laps').textContent = `Score ${score} · ${player.shards} sun shards · ${player.rings} rings · ${Math.round(routeLength)} m run`;
   $('finish-standings').innerHTML = entries.map((e, i) => `<div class="standing-row${e.isPlayer ? ' you' : ''}"><span>${i + 1}. ${e.name}</span><span>${e.time !== null ? formatTime(e.time) : 'racing…'}</span></div>`).join('');
   $('finish-screen').classList.remove('hidden');
   $('finish-restart-button').textContent = multiplayer?.connected
@@ -3103,7 +3021,7 @@ function init() {
       distance: camera.position.distanceTo(player.pos),
       behind: (() => { const f = new THREE.Vector3(Math.sin(player.heading), 0, Math.cos(player.heading)); const toCam = camera.position.clone().sub(player.pos).setY(0).normalize(); return -f.dot(toCam); })(),
     }),
-    cactusSummary: () => ({ total: cacti.length, shooters: cacti.filter((c) => c.shooter).length, range: 22 }),
+    cactusSummary: () => ({ total: cacti.length, shooters: 0, range: 0 }),
     multiplayer: null,
   };
   wireMultiplayer();

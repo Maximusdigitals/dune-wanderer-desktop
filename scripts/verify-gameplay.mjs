@@ -59,8 +59,9 @@ const tutorial = await page.evaluate(() => {
 await page.waitForTimeout(400);
 await page.screenshot({ path: 'screenshots/race-finish-desktop.png' });
 
-// All 11 levels: distinct linear routes, no laps, start far from
-// finish, obstacles/enemies/shards present, track surface built.
+// All 11 levels: distinct long linear routes, no laps, start far from
+// finish, ramps/rings/shards present, no track enemies, clean barrier
+// lines, track surface built.
 const levels = await page.evaluate(() => {
   const g = window.__DUNE_WANDERER__;
   const out = [];
@@ -77,8 +78,23 @@ const levels = await page.evaluate(() => {
       baseSpeed: track.baseSpeed, aiScale: track.aiScale,
       obstacles: obstacles.length,
       types: [...new Set(obstacles.map((o) => o.type))].sort(),
-      enemies: obstacles.filter((o) => ['maw', 'buzzard', 'spiker'].includes(o.type)).length,
+      enemies: obstacles.filter((o) => ['maw', 'buzzard', 'spiker', 'rock', 'cactus'].includes(o.type)).length,
+      ramps: obstacles.filter((o) => o.type === 'ramp').length,
+      rings: obstacles.filter((o) => o.type === 'ring').length,
+      scares: obstacles.filter((o) => o.type === 'scare').length,
+      scareLateral: obstacles.filter((o) => o.type === 'scare').map((o) => Math.abs(o.lateral)),
       shards: obstacles.filter((o) => o.type === 'shard').length,
+      estSeconds: Math.round(route.length / (track.baseSpeed + 2.5)),
+      barrierRowsClean: (() => {
+        const rows = {};
+        for (const o of obstacles.filter((ob) => ob.type === 'barrier')) {
+          const key = Math.round(o.s);
+          rows[key] = rows[key] || new Set();
+          rows[key].add(o.lane);
+        }
+        return Object.values(rows).every((lanes) => lanes.size <= 2);
+      })(),
+      cactusShooters: g.cactusSummary().shooters,
       visual: g.getTrackVisual(),
       note: document.getElementById('track-note').textContent.includes('straight run'),
     });
@@ -87,8 +103,8 @@ const levels = await page.evaluate(() => {
 });
 
 // Runner mechanics on the storm level: auto-forward, lane change,
-// jump, held boost, enemy defeat by boost and by landing, obstacle
-// stumble, shard pickup, ramp launch, AI rivals run and finish.
+// jump, held boost, ring boost, jump scare, obstacle stumble, shard
+// pickup, ramp launch, AI rivals run and finish.
 const mechanics = await page.evaluate(() => {
   const g = window.__DUNE_WANDERER__;
   const out = {};
@@ -136,28 +152,20 @@ const mechanics = await page.evaluate(() => {
   const shard = g.getObstacles().find((ob) => ob.type === 'shard' && !ob.active);
   g.simulate(0.12);
   out.shardPickup = { before: shardsBefore, after: g.player.shards, hidden: !!shard };
-  // Enemy defeat by boosting through it. Boost held via debug meter:
-  // simulate the held state by flagging boosting through a key event is
-  // not possible here, so set speed high and boosting directly, then
-  // step obstacles only.
-  const maw = stage('maw', { speed: 44 });
-  g.player.boosting = true;
-  g.player.s = maw.s;
+  // Aerial ring: fly through it for boost meter and a speed burst.
+  const ring = stage('ring', { airborne: true, jumpY: 2.4, vy: 1, speed: 20, meter: 30 });
+  g.player.s = ring.s;
+  const ringBefore = { rings: g.player.rings, meter: g.player.boostMeter, speed: g.player.speed };
   g.simulate(0.05);
-  out.enemyBoostDefeat = { active: maw.active, defeats: g.player.defeats, mawS: maw.s, playerS: g.player.s, speed: g.player.speed, lateral: g.player.lateral, mawLat: maw.lateral, jumpY: g.player.jumpY, airborne: g.player.airborne, phase: g.race.phase };
-  // Enemy defeat by landing on it.
-  const buzz = stage('buzzard', { airborne: true, jumpY: 1.6, vy: -6, speed: 20 });
-  g.player.boosting = false;
-  g.player.s = buzz.s;
-  const defeatsBefore = g.player.defeats;
-  g.simulate(0.05);
-  out.enemyLandDefeat = { active: buzz.active, defeatsBefore, defeats: g.player.defeats, vy: g.player.vy };
-  // Enemy contact without boost stumbles, does not kill.
-  const spiker = stage('spiker', { speed: 18 });
-  g.player.boosting = false;
-  g.player.s = spiker.s;
-  g.simulate(0.05);
-  out.enemyStumble = { active: spiker.active, stumbleT: g.player.stumbleT, speed: g.player.speed, phase: g.race.phase };
+  out.ringBoost = { active: ring.active, before: ringBefore, rings: g.player.rings, meter: g.player.boostMeter, speed: g.player.speed };
+  // Jump scare beside the track: triggers, erupts, never slows the run.
+  const scare = g.getObstacles().find((ob) => ob.type === 'scare');
+  g.player.airborne = false; g.player.jumpY = 0; g.player.vy = 0;
+  g.player.lane = 0; g.player.lateral = 0; g.player.invulnT = 0; g.player.stumbleT = 0;
+  g.player.s = scare.s - 10; g.player.speed = 22;
+  const scareSpeedBefore = g.player.speed;
+  g.simulate(0.4);
+  out.jumpScare = { triggered: scare.triggered, lateral: scare.lateral, headY: scare.headGroup.position.y, stumbleT: g.player.stumbleT, speedBefore: scareSpeedBefore, speed: g.player.speed, phase: g.race.phase };
   // Barrier stumble grounded, cleared when jumping high.
   const barrier = stage('barrier', { speed: 20 });
   g.player.s = barrier.s;
@@ -198,6 +206,8 @@ const heldBoost = await page.evaluate(() => {
   g.startGame();
   g.simulate(4);
   g.simulate(2);
+  g.player.invulnT = 10; // isolate boost from obstacle stumbles
+  g.player.boostMeter = 95;
   return { speed: g.player.speed, meter: g.player.boostMeter, s: g.player.s };
 });
 await page.keyboard.down('ShiftLeft');
@@ -215,11 +225,11 @@ await page.keyboard.press('Space');
 await page.evaluate(() => window.__DUNE_WANDERER__.simulate(0.2));
 const keyJump = await page.evaluate(() => ({ airborne: window.__DUNE_WANDERER__.player.airborne, jumpY: window.__DUNE_WANDERER__.player.jumpY }));
 
-// Genuine recorded audio incl new jump/collect/defeat/stumble voices.
+// Genuine recorded audio incl jump/collect/ring/scare/stumble voices.
 await page.waitForFunction(() => window.__DUNE_WANDERER__.getAudioStats().loaded.length >= 14, null, { timeout: 15000 });
 const audio = await page.evaluate(() => {
   const g = window.__DUNE_WANDERER__;
-  g.audio.jump(); g.audio.collect(3); g.audio.defeat(); g.audio.stumble();
+  g.audio.jump(); g.audio.collect(3); g.audio.ring(); g.audio.scare(); g.audio.stumble();
   g.player.pos.set(g.places.sunOasis.x, 8, g.places.sunOasis.z);
   g.player.speed = 18; g.player.airborne = false; g.audio.splashCd = 0;
   g.audio.update(0.016);
@@ -238,7 +248,7 @@ const failures = [];
 const check = (ok, msg) => { if (!ok) failures.push(msg); };
 check(countdown.phase === 'countdown' && countdown.visible, `countdown: ${JSON.stringify(countdown)}`);
 check(tutorial.before.unlocked === 0 && tutorial.before.track === 'tutorial-camp-run', `tutorial first: ${JSON.stringify(tutorial.before)}`);
-check(tutorial.before.route.linear && tutorial.before.route.laps === 0 && tutorial.before.route.length > 220, `tutorial route not linear: ${JSON.stringify(tutorial.before.route)}`);
+check(tutorial.before.route.linear && tutorial.before.route.laps === 0 && tutorial.before.route.length > 600, `tutorial route not linear: ${JSON.stringify(tutorial.before.route)}`);
 check(tutorial.hints.length >= 3, `tutorial hints missing: ${JSON.stringify(tutorial.hints)}`);
 check(tutorial.phase === 'finished' && tutorial.unlocked === 1 && tutorial.saved === '1', `tutorial unlock: ${JSON.stringify(tutorial)}`);
 check(tutorial.unlockText.includes('unlocked') && tutorial.nextVisible && tutorial.level1Unlocked && !tutorial.level2Unlocked, `unlock UI: ${JSON.stringify(tutorial)}`);
@@ -251,8 +261,14 @@ for (let i = 1; i < levels.length; i++) {
   check(levels[i].baseSpeed > levels[i - 1].baseSpeed, `speed flat at ${levels[i].id}`);
 }
 for (const l of levels) {
-  check(l.linear && l.laps === 0 && l.length > 240 && l.startFinishGap > 60, `route not linear/open: ${JSON.stringify(l)}`);
-  check(l.enemies >= 2 && l.shards >= 15 && l.types.includes('barrier') && l.types.includes('ramp') && l.types.includes('boost'), `course incomplete: ${l.id} ${l.types}`);
+  check(l.linear && l.laps === 0 && l.length > 600 && l.startFinishGap > 55, `route not long/linear/open: ${JSON.stringify(l)}`);
+  const minSec = l.level === 0 ? 28 : 44, maxSec = l.level === 0 ? 42 : 92;
+  check(l.estSeconds >= minSec && l.estSeconds <= maxSec, `level time out of range: ${l.id} ${l.estSeconds}s`);
+  check(l.enemies === 0 && l.cactusShooters === 0, `enemies or shooting cacti present: ${l.id}`);
+  check(l.ramps >= 5 && l.rings >= 4 && l.shards >= 30 && l.types.includes('barrier') && l.types.includes('boost'), `course incomplete: ${l.id} ramps=${l.ramps} rings=${l.rings} ${l.types}`);
+  check(l.barrierRowsClean, `barrier row walls every lane: ${l.id}`);
+  if (l.level >= 4) check(l.scares >= 1 && l.scareLateral.every((v) => v > 11), `jump scare missing or on track: ${l.id}`);
+  else check(l.scares === 0, `jump scare too early: ${l.id}`);
   check(l.note, `track note missing straight run: ${l.id}`);
   const v = l.visual;
   check(v && v.linear && v.ribbonVertices > 300 && v.borderStones > 24 && v.markerPosts > 10 && v.chevrons > 3, `track surface: ${l.id} ${JSON.stringify(v)}`);
@@ -265,9 +281,8 @@ check(m.laneClamp === false, 'lane clamp failed');
 check(m.jumpFired && m.jumpAir.airborne && m.jumpAir.jumpY > 1, `jump: ${JSON.stringify(m.jumpAir)}`);
 check(!m.jumpLanded.airborne && m.jumpLanded.jumpY === 0, `landing: ${JSON.stringify(m.jumpLanded)}`);
 check(m.shardPickup.after > m.shardPickup.before, `shard pickup: ${JSON.stringify(m.shardPickup)}`);
-check(!m.enemyBoostDefeat.active && m.enemyBoostDefeat.defeats >= 1, `enemy boost defeat: ${JSON.stringify(m.enemyBoostDefeat)}`);
-check(!m.enemyLandDefeat.active && m.enemyLandDefeat.defeats > m.enemyLandDefeat.defeatsBefore, `enemy landing defeat: ${JSON.stringify(m.enemyLandDefeat)}`);
-check(m.enemyStumble.active && m.enemyStumble.stumbleT > 0 && m.enemyStumble.phase === 'racing', `enemy stumble: ${JSON.stringify(m.enemyStumble)}`);
+check(!m.ringBoost.active && m.ringBoost.rings > m.ringBoost.before.rings && m.ringBoost.meter > m.ringBoost.before.meter && m.ringBoost.speed > m.ringBoost.before.speed, `ring boost: ${JSON.stringify(m.ringBoost)}`);
+check(m.jumpScare.triggered && Math.abs(m.jumpScare.lateral) > 11 && m.jumpScare.headY > -3.4 && m.jumpScare.stumbleT === 0 && m.jumpScare.phase === 'racing', `jump scare: ${JSON.stringify(m.jumpScare)}`);
 check(m.barrierStumble.stumbleT > 0, `barrier stumble: ${JSON.stringify(m.barrierStumble)}`);
 check(m.barrierJumpClear.stumbleT === 0, `barrier jump clear: ${JSON.stringify(m.barrierJumpClear)}`);
 check(m.ramp.airborne && m.ramp.vy > 8, `ramp: ${JSON.stringify(m.ramp)}`);
