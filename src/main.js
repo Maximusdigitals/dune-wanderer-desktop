@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import './style.css';
+import { initMultiplayer } from './multiplayer.js';
+import { initLobby } from './lobby.js';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
@@ -35,7 +37,7 @@ const fbm = (x, z) => valueNoise(x, z) * 0.58 + valueNoise(x * 2.17 + 13, z * 2.
 
 const WORLD_RADIUS = 205;
 const PLACES = {
-  camp: { name: 'Wanderer Camp', x: 0, z: 72, r: 17, h: 3.2, color: '#ffd166' },
+  camp: { name: 'Wanderer Camp', x: 20, z: 72, r: 17, h: 3.2, color: '#ffd166' },
   sunOasis: { name: 'Sun Oasis', x: -58, z: -18, r: 20, h: 2.4, color: '#35c4e8' },
   mirageOasis: { name: 'Mirage Oasis', x: 58, z: -42, r: 21, h: 2.7, color: '#5ee7ff', trap: true },
   palmOasis: { name: 'Palm Oasis', x: -132, z: -38, r: 20, h: 2.5, color: '#35c4e8' },
@@ -256,6 +258,19 @@ function scatterPoint(margin = 0) {
     for (const place of Object.values(PLACES)) {
       if (Math.hypot(x - place.x, z - place.z) < place.r * 0.48 + margin) blocked = true;
     }
+    // Keep the racing line clear: no scatter (rocks, cacti, grass) within
+    // 5 m of any gate-to-gate leg, or of the starting grid behind gate 0.
+    // Hazards can still sit 5-10 m off the line, inside the gate circle.
+    for (let i = 0; i < TRACK_GATES.length && !blocked; i++) {
+      const aGate = TRACK_GATES[i], bGate = TRACK_GATES[(i + 1) % TRACK_GATES.length];
+      if (distanceToSegment(x, z, aGate.x, aGate.z, bGate.x, bGate.z) < 5) blocked = true;
+    }
+    if (!blocked) {
+      const g0 = TRACK_GATES[0], g1 = TRACK_GATES[1];
+      const startHeading = Math.atan2(g1.x - g0.x, g1.z - g0.z);
+      const backX = -Math.sin(startHeading), backZ = -Math.cos(startHeading);
+      if (distanceToSegment(x, z, g0.x, g0.z, g0.x + backX * 16, g0.z + backZ * 16) < 5) blocked = true;
+    }
     if (!blocked) return { x, z, y: groundY(x, z) };
   }
   return null;
@@ -475,26 +490,6 @@ function buildLandmarks() {
   const campFlagPole = cylinder(0.06, 0.08, 5.4, materials.darkWood, camp.x + 3.5, groundY(camp.x + 3.5, camp.z - 4) + 2.7, camp.z - 4, scene, 8);
   const campFlag = mesh(new THREE.PlaneGeometry(1.7, 1.05, 5, 3), new THREE.MeshStandardMaterial({ color: 0x15917b, side: THREE.DoubleSide, roughness: 0.9 }), camp.x + 4.42, groundY(camp.x + 3.5, camp.z - 4) + 4.75, camp.z - 4, scene);
   animated.push((t) => { campFlag.rotation.y = Math.sin(t * 3.2) * 0.22; });
-  const keeperY = groundY(camp.x + 4, camp.z - 6);
-  const keeper = new THREE.Group(); keeper.position.set(camp.x + 4, keeperY, camp.z - 6); scene.add(keeper);
-  mesh(new THREE.CylinderGeometry(0.34, 0.52, 1.05, 10), new THREE.MeshStandardMaterial({ color: 0x15917b, roughness: 0.9 }), 0, 1.0, 0, keeper);
-  sphere(0.31, new THREE.MeshStandardMaterial({ color: 0x7a4a32, roughness: 0.75 }), 0, 1.82, 0, keeper, 14, 10);
-  cone(0.68, 0.48, materials.canvas, 0, 2.14, 0, keeper, 12);
-  const keeperStaff = cylinder(0.035, 0.045, 2.2, materials.darkWood, 0.55, 1.15, 0, keeper, 7);
-  keeperStaff.rotation.z = -0.12;
-  sphere(0.14, materials.gold, 0.68, 2.28, 0, keeper, 10, 8);
-  // Gold marker over Keeper Sef: the first-minute teacher was missable, with
-  // no sign he gives the trap warning and a heal. It hides after the first talk.
-  const keeperMarker = mesh(new THREE.OctahedronGeometry(0.34, 0), new THREE.MeshStandardMaterial({ color: 0xffd166, emissive: 0xa85b00, emissiveIntensity: 1.6, roughness: 0.3 }), camp.x + 4, keeperY + 3.2, camp.z - 6, scene);
-  keeperMarker.scale.y = 1.5;
-  keeperMarker.castShadow = false;
-  animated.push((t) => {
-    keeperMarker.visible = state.npcTalks === 0;
-    keeperMarker.rotation.y = t * 2;
-    keeperMarker.position.y = keeperY + 3.2 + Math.sin(t * 2.4) * 0.18;
-  });
-  animated.push((t) => { keeper.position.y = keeperY + Math.abs(Math.sin(t * 1.8)) * 0.04; keeper.rotation.y = Math.sin(t * 0.7) * 0.18; });
-  addCollider(camp.x + 4, camp.z - 6, 0.65, 'Keeper Sef');
 
   for (const { place, trap } of OASES) {
     makePool(place, trap ? 6.2 : 6.7);
@@ -523,12 +518,16 @@ function buildLandmarks() {
   arch.rotation.y = 0.35;
   for (let i = 0; i < 18; i++) {
     const x = ruins.x + rand(-12, 12), z = ruins.z + rand(-11, 11);
+    // Keep the gate centre clear: rubble on the racing line would pin the boat.
+    if (Math.hypot(x - ruins.x, z - ruins.z) < 3.5) continue;
     const block = box(rand(0.8, 2.4), rand(0.45, 1.15), rand(0.8, 1.9), i % 3 ? materials.stone : materials.darkStone, x, groundY(x, z) + 0.36, z, scene);
     block.rotation.set(rand(-0.24, 0.24), random() * Math.PI, rand(-0.24, 0.24));
     if (i % 3 === 0) addCollider(x, z, 0.9, 'ruin');
   }
 
-  const tower = PLACES.watchtower;
+  // The tower stands just off the racing line: dead-centre on the gate it
+  // would pin the boat, so it sits northwest of the ring, still at the gate.
+  const tower = { x: PLACES.watchtower.x - 5.5, z: PLACES.watchtower.z + 3 };
   const towerY = groundY(tower.x, tower.z);
   cylinder(2.5, 3.3, 10.5, materials.darkStone, tower.x, towerY + 5.25, tower.z, scene, 10);
   cylinder(3.5, 3.5, 0.65, materials.wood, tower.x, towerY + 10.8, tower.z, scene, 10);
@@ -536,14 +535,17 @@ function buildLandmarks() {
   box(1.1, 2.1, 0.16, materials.darkWood, tower.x, towerY + 7.8, tower.z + 2.72, scene);
   addCollider(tower.x, tower.z, 3.35, 'watchtower');
 
-  const skull = sphere(1.65, materials.bone, PLACES.boneField.x, groundY(PLACES.boneField.x, PLACES.boneField.z) + 1.25, PLACES.boneField.z, scene, 18, 13);
+  // The skull sits just off the racing line, northwest of the gate centre:
+  // dead-centre it would pin the boat on the ideal line through the gate.
+  const boneX = PLACES.boneField.x - 4, boneZ = PLACES.boneField.z + 4;
+  const skull = sphere(1.65, materials.bone, boneX, groundY(boneX, boneZ) + 1.25, boneZ, scene, 18, 13);
   skull.scale.set(1.25, 0.9, 1.55);
   for (const side of [-1, 1]) {
-    sphere(0.34, new THREE.MeshBasicMaterial({ color: 0x2b1d12 }), PLACES.boneField.x + side * 0.72, groundY(PLACES.boneField.x, PLACES.boneField.z) + 1.45, PLACES.boneField.z + 2.25, scene, 10, 8).castShadow = false;
-    const horn = cone(0.28, 2.5, materials.bone, PLACES.boneField.x + side * 1.85, groundY(PLACES.boneField.x, PLACES.boneField.z) + 2.0, PLACES.boneField.z + 0.4, scene, 8);
+    sphere(0.34, new THREE.MeshBasicMaterial({ color: 0x2b1d12 }), boneX + side * 0.72, groundY(boneX, boneZ) + 1.45, boneZ + 2.25, scene, 10, 8).castShadow = false;
+    const horn = cone(0.28, 2.5, materials.bone, boneX + side * 1.85, groundY(boneX, boneZ) + 2.0, boneZ + 0.4, scene, 8);
     horn.rotation.z = side * -0.95;
   }
-  addCollider(PLACES.boneField.x, PLACES.boneField.z, 2.2, 'bones');
+  addCollider(boneX, boneZ, 2.2, 'bones');
 
   // Wider-world landmarks so the expanded rim has destinations, not empty sand.
   const outpost = PLACES.emberOutpost;
@@ -571,24 +573,15 @@ function buildLandmarks() {
   const traveler = PLACES.traveler;
   makeTent(traveler.x + 4, traveler.z + 3, -0.5, materials.canvas, 0.82);
   makeCrate(traveler.x - 3, traveler.z + 2, 0.4, 0.85);
-  const ty = groundY(traveler.x, traveler.z);
-  const person = new THREE.Group(); person.position.set(traveler.x, ty, traveler.z); scene.add(person);
-  mesh(new THREE.CylinderGeometry(0.32, 0.48, 0.95, 10), new THREE.MeshStandardMaterial({ color: 0xb84a39, roughness: 0.9 }), 0, 0.95, 0, person);
-  sphere(0.3, new THREE.MeshStandardMaterial({ color: 0x7a4a32, roughness: 0.75 }), 0, 1.72, 0, person, 14, 10);
-  const hat = cone(0.62, 0.42, materials.canvas, 0, 2.02, 0, person, 12);
-  const waveArm = mesh(new THREE.CapsuleGeometry(0.11, 0.48, 4, 8), new THREE.MeshStandardMaterial({ color: 0xb84a39, roughness: 0.9 }), 0.48, 1.45, 0, person);
-  waveArm.rotation.z = -0.9;
-  animated.push((t) => { waveArm.rotation.z = -0.9 + Math.sin(t * 5) * 0.38; person.position.y = ty + Math.abs(Math.sin(t * 2.2)) * 0.05; });
-  addCollider(traveler.x, traveler.z, 0.65, 'traveler');
 
   buildSandCaves();
 }
 
 function buildSandCaves() {
   const caveDefs = [
-    { id: 'whisper', place: PLACES.whisperCave, color: 0xc9a7ff, relic: true },
-    { id: 'salt', place: PLACES.saltCave, color: 0xffffff, relic: false },
-    { id: 'hollow', place: PLACES.hollowCave, color: 0x8ee8ff, relic: false },
+    { id: 'whisper', place: PLACES.whisperCave, color: 0xc9a7ff },
+    { id: 'salt', place: PLACES.saltCave, color: 0xffffff },
+    { id: 'hollow', place: PLACES.hollowCave, color: 0x8ee8ff },
   ];
   for (const def of caveDefs) {
     const { place } = def;
@@ -620,16 +613,8 @@ function buildSandCaves() {
       crystal.rotation.z = rand(-0.3, 0.3);
       crystals.push(crystal);
     }
-    const relic = mesh(new THREE.OctahedronGeometry(0.55, 0), materials.gold, 0, 1.45, 2.35, group);
-    relic.scale.y = 1.5;
-    const glow = new THREE.PointLight(def.color, 18, 17, 1.8);
-    glow.position.set(0, 2.4, 2.8);
-    group.add(glow);
-    animated.push((t) => {
-      relic.rotation.y = t * 1.7;
-      relic.position.y = 1.45 + Math.sin(t * 2.4 + place.x) * 0.14;
-      glow.intensity = 15 + Math.sin(t * 3.1 + place.z) * 4;
-    });
+    // No relic: caves are landmarks on the race circuit now, not loot rooms.
+    // Their crystals still shimmer through the emissive material.
     // Side colliders leave the mouth open; the player can sail into the shallow entrance.
     const cos = Math.cos(group.rotation.y), sin = Math.sin(group.rotation.y);
     for (const side of [-1, 1]) {
@@ -637,17 +622,12 @@ function buildSandCaves() {
       addCollider(place.x + lx * cos + lz * sin, place.z - lx * sin + lz * cos, 1.25, 'cave rock');
     }
     addCollider(place.x - 4.8 * sin, place.z - 4.8 * cos, 3.4, 'cave back');
-    caves.push({ ...def, group, relicMesh: relic, crystals, x: place.x, z: place.z, visited: false, rewarded: false });
   }
 }
 
 const state = {
   mode: 'start',
   time: 0,
-  questStage: 0,
-  questComplete: false,
-  score: 0,
-  kills: 0,
   discovered: new Set(),
   toastTimer: 0,
   locationTimer: 0,
@@ -657,16 +637,9 @@ const state = {
   windAngle: -0.65,
   windStrength: 0.65,
   gust: 0,
-  encounterTimer: 9,
-  raptorTimer: 24,
-  ammoToastAt: -10,
-  questLogOpen: false,
-  npcTalks: 0,
-  bossRewardClaimed: false,
 };
 const player = {
   root: null, tilt: null, sail: null, scarf: null, armL: null, armR: null, legL: null, legR: null,
-  catapult: null, catapultArm: null, loadedStone: null,
   pos: new THREE.Vector3(0, 0, 61),
   heading: Math.PI,
   speed: 0,
@@ -674,50 +647,19 @@ const player = {
   airborne: false,
   airTime: 0,
   steer: 0,
-  hp: 110,
-  maxHp: 110,
-  water: 0,
-  stones: 18,
-  firePots: 4,
-  level: 1,
-  xp: 0,
-  xpNext: 90,
-  damageMul: 1,
   sailMul: 1,
   handlingMul: 1,
-  waterCapacity: 100,
-  dashCdMul: 1,
-  upgrades: { sail: 0, board: 0, weapon: 0 },
-  relics: [],
-  reload: 0,
-  fireAnim: 0,
+  inGustZone: false,
   dashCd: 0,
   dashT: 0,
-  invulnT: 0,
-  hurtT: 0,
+  slowT: 0,
   crashCd: 0,
-  deadT: 0,
 };
-const SHOT_SPEED = 92;
-const FIRE_POT_SPEED = 72;
-const STONE_RELOAD = 0.31;
-const FIRE_POT_RELOAD = 0.72;
+// Hostile cactus spikes only; the catapult and its ammo are gone.
 const projectiles = [];
-const pickups = [];
 const burrowers = [];
-const raptors = [];
 const buzzards = [];
-const caves = [];
-const miniMissions = {
-  shards: { id: 'shards', title: 'Sun Shards', found: 0, needed: 3, complete: false, spots: [{ x: -28, z: 44 }, { x: -88, z: 6 }, { x: 74, z: 104 }], markers: [] },
-  glassShards: { id: 'glassShards', title: 'Glass Shards', found: 0, needed: 3, complete: false, spots: [{ x: -152, z: 58 }, { x: -132, z: 78 }, { x: -146, z: 46 }], markers: [] },
-  tornadoRides: { id: 'tornadoRides', title: 'Tornado Rides', found: 0, needed: 2, complete: false },
-  caveRelic: { id: 'caveRelic', title: 'Whisper Cave Relic', complete: false },
-  traveler: { id: 'traveler', title: 'Traveler Supplies', complete: false },
-  windRings: { id: 'windRings', title: 'Wind Rings', found: 0, needed: 3, complete: false, spots: [{ x: -18, z: 18 }, { x: 58, z: 78 }, { x: -96, z: -58 }], markers: [] },
-};
 const tornadoes = [];
-let mimic = null;
 let objectiveMarker = null;
 
 const audio = {
@@ -762,13 +704,11 @@ const audio = {
     src.connect(filter).connect(gain).connect(this.master);
     src.start(t);
   },
-  fire(firePot = false) { this.noise(0.18, 0.14, firePot ? 520 : 880); this.tone(firePot ? 150 : 210, 0.16, 'triangle', 0.12, -70); },
-  hit() { this.tone(125, 0.13, 'triangle', 0.18, -45); this.noise(0.08, 0.1, 480); },
   hurt() { this.tone(185, 0.18, 'sawtooth', 0.1, -85); },
-  splash() { this.noise(0.42, 0.13, 1250); this.tone(520, 0.25, 'sine', 0.08, 220); },
   roar() { this.tone(82, 0.75, 'sawtooth', 0.22, 55); this.noise(0.65, 0.16, 260); },
-  quest() { [523, 659, 784].forEach((f, i) => setTimeout(() => this.tone(f, 0.24, 'triangle', 0.12), i * 95)); },
-  level() { [392, 523, 659, 880].forEach((f, i) => setTimeout(() => this.tone(f, 0.3, 'triangle', 0.13), i * 105)); },
+  gate() { [523, 659, 784].forEach((f, i) => setTimeout(() => this.tone(f, 0.16, 'triangle', 0.11), i * 80)); },
+  go() { this.tone(880, 0.3, 'triangle', 0.16); },
+  finish() { [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => this.tone(f, 0.28, 'triangle', 0.13), i * 110)); },
 };
 
 const particleCapacity = 1600;
@@ -864,19 +804,6 @@ function updateParticles(dt) {
     windSand.geometry.attributes.position.needsUpdate = true;
   }
 }
-const damageLayer = $('damage-numbers');
-function spawnDamageNumber(worldPos, text, kind = '') {
-  const el = document.createElement('div');
-  el.className = `damage-number ${kind}`;
-  el.textContent = text;
-  damageLayer.appendChild(el);
-  const projected = worldPos.clone().project(camera);
-  const view = viewportSize();
-  el.style.left = `${(projected.x * 0.5 + 0.5) * view.width + rand(-18, 18)}px`;
-  el.style.top = `${(-projected.y * 0.5 + 0.5) * view.height + rand(-8, 8)}px`;
-  setTimeout(() => el.remove(), 790);
-}
-
 function sailTexture() {
   const canvas = document.createElement('canvas');
   canvas.width = 256; canvas.height = 256;
@@ -970,28 +897,6 @@ function createPlayer() {
   player.legL.rotation.x = -0.28;
   player.legR.rotation.x = 0.34;
 
-  player.catapult = new THREE.Group();
-  player.catapult.position.set(0.62, 0.52, 1.58);
-  player.catapult.scale.setScalar(1.14);
-  player.tilt.add(player.catapult);
-  box(0.95, 0.18, 0.95, materials.darkWood, 0, 0.08, 0, player.catapult);
-  for (const side of [-1, 1]) {
-    const support = box(0.13, 0.78, 0.13, materials.wood, side * 0.34, 0.48, 0, player.catapult);
-    support.rotation.x = side * 0.08;
-  }
-  const axle = cylinder(0.055, 0.055, 0.82, materials.gold, 0, 0.78, 0, player.catapult, 8);
-  axle.rotation.z = Math.PI / 2;
-  player.catapultArm = new THREE.Group();
-  player.catapultArm.position.set(0, 0.78, 0);
-  player.catapult.add(player.catapultArm);
-  box(0.13, 1.18, 0.13, materials.wood, 0, 0.48, 0, player.catapultArm);
-  const bucket = mesh(new THREE.SphereGeometry(0.27, 12, 7, 0, Math.PI * 2, Math.PI * 0.45, Math.PI * 0.55), materials.darkWood, 0, 1.08, 0, player.catapultArm);
-  bucket.rotation.x = Math.PI;
-  player.loadedStone = sphere(0.2, materials.rock, 0, 1.18, 0, player.catapultArm, 10, 8);
-  player.catapultArm.rotation.x = 0.72;
-
-  const waterSkin = sphere(0.34, new THREE.MeshStandardMaterial({ color: 0x2a9dcc, roughness: 0.55 }), -0.58, 0.72, -1.35, player.tilt, 12, 9);
-  waterSkin.scale.set(0.8, 1.05, 0.8);
   // Sail ropes the wanderer pulls to steer: right hand to the boom, left hand
   // to the mast. Two static thin cylinders in board space, no new geometry
   // per frame, so they cost two draw calls and read as the steering control.
@@ -1019,189 +924,6 @@ function makeObjectiveMarker() {
   const beam = cylinder(0.09, 0.34, 13, new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.24, blending: THREE.AdditiveBlending, depthWrite: false }), 0, -6.2, 0, objectiveMarker, 12);
   beam.castShadow = false;
   scene.add(objectiveMarker);
-}
-
-function createPickups() {
-  const spots = [
-    { x: -18, z: 42, type: 'stones' }, { x: 24, z: 18, type: 'fire' }, { x: -34, z: -34, type: 'stones' },
-    { x: 18, z: -28, type: 'stones' }, { x: 66, z: -12, type: 'fire' }, { x: -68, z: 18, type: 'stones' },
-    { x: 42, z: 58, type: 'stones' }, { x: -52, z: 62, type: 'fire' },
-    { x: -30, z: 22, type: 'stones' }, { x: 104, z: 66, type: 'stones' }, { x: -116, z: 34, type: 'fire' },
-    { x: 96, z: -72, type: 'stones' }, { x: -76, z: -118, type: 'stones' }, { x: 28, z: -128, type: 'fire' },
-    { x: 142, z: -54, type: 'stones' }, { x: -154, z: 104, type: 'stones' }, { x: 74, z: -142, type: 'stones' },
-  ];
-  for (const spot of spots) {
-    const y = groundY(spot.x, spot.z);
-    const group = new THREE.Group();
-    group.position.set(spot.x, y, spot.z);
-    scene.add(group);
-    if (spot.type === 'stones') {
-      for (let i = 0; i < 6; i++) {
-        const s = sphere(rand(0.22, 0.42), materials.rock, rand(-0.55, 0.55), rand(0.18, 0.55), rand(-0.55, 0.55), group, 9, 7);
-        s.scale.y = 0.78;
-      }
-    } else {
-      cylinder(0.42, 0.52, 0.82, new THREE.MeshStandardMaterial({ color: 0xb84a39, roughness: 0.7 }), 0, 0.44, 0, group, 12);
-      const flame = cone(0.28, 0.72, new THREE.MeshBasicMaterial({ color: 0xff8c42, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false }), 0, 1.18, 0, group, 9);
-      flame.castShadow = false;
-      animated.push((t) => { flame.scale.y = 1 + Math.sin(t * 9 + spot.x) * 0.16; });
-    }
-    const marker = mesh(new THREE.OctahedronGeometry(0.24, 0), materials.gold, 0, 1.75, 0, group);
-    marker.scale.y = 1.45;
-    pickups.push({ ...spot, group, marker, taken: false, respawn: 0, phase: random() * 10 });
-  }
-}
-
-function createMiniMissions() {
-  for (const spot of miniMissions.shards.spots) {
-    const y = groundY(spot.x, spot.z);
-    const marker = mesh(new THREE.OctahedronGeometry(0.62, 0), new THREE.MeshStandardMaterial({ color: 0xffd166, emissive: 0xa85b00, emissiveIntensity: 1.5, roughness: 0.3, flatShading: true }), spot.x, y + 1.7, spot.z, scene);
-    marker.scale.y = 1.6;
-    const beam = cylinder(0.05, 0.24, 7, new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.2, blending: THREE.AdditiveBlending, depthWrite: false }), spot.x, y + 4.8, spot.z, scene, 10);
-    beam.castShadow = false;
-    miniMissions.shards.markers.push({ ...spot, marker, beam, taken: false });
-  }
-  for (const spot of miniMissions.glassShards.spots) {
-    const y = groundY(spot.x, spot.z);
-    const marker = mesh(new THREE.OctahedronGeometry(0.62, 0), new THREE.MeshStandardMaterial({ color: 0x8ee8ff, emissive: 0x147a99, emissiveIntensity: 1.5, roughness: 0.3, flatShading: true }), spot.x, y + 1.7, spot.z, scene);
-    marker.scale.y = 1.6;
-    marker.castShadow = false;
-    const beam = cylinder(0.05, 0.24, 7, new THREE.MeshBasicMaterial({ color: 0x8ee8ff, transparent: true, opacity: 0.2, blending: THREE.AdditiveBlending, depthWrite: false }), spot.x, y + 4.8, spot.z, scene, 10);
-    beam.castShadow = false;
-    miniMissions.glassShards.markers.push({ ...spot, marker, beam, taken: false });
-  }
-  for (const spot of miniMissions.windRings.spots) {
-    const y = groundY(spot.x, spot.z);
-    const ring = mesh(new THREE.TorusGeometry(2.7, 0.16, 10, 36), new THREE.MeshStandardMaterial({ color: 0x8ee8ff, emissive: 0x147a99, emissiveIntensity: 1.1, roughness: 0.35 }), spot.x, y + 2.8, spot.z, scene);
-    ring.rotation.y = rand(0, Math.PI);
-    miniMissions.windRings.markers.push({ ...spot, marker: ring, taken: false });
-  }
-}
-function completeMiniMission(mission, rewardText, xp) {
-  if (mission.complete) return;
-  mission.complete = true;
-  showToast(`<strong>Mini mission complete: ${mission.title}.</strong> ${rewardText}`, 5);
-  audio.quest();
-  gainXp(xp, mission.title);
-  updateHud();
-}
-function updateMiniMissions(dt) {
-  for (const shard of miniMissions.shards.markers) {
-    if (shard.taken) continue;
-    shard.marker.rotation.y += dt * 2.6;
-    shard.marker.position.y = groundY(shard.x, shard.z) + 1.7 + Math.sin(state.time * 2.8 + shard.x) * 0.22;
-    if (Math.hypot(player.pos.x - shard.x, player.pos.z - shard.z) < 3.4) {
-      shard.taken = true;
-      shard.marker.visible = false;
-      shard.beam.visible = false;
-      miniMissions.shards.found++;
-      player.stones += 4;
-      spawnParticles(shard.marker.position.clone(), 36, 0xffd166, 4.5, 0.75, -3);
-      if (miniMissions.shards.found >= miniMissions.shards.needed) { grantRelic('sunspun-charm', 'Sunspun Charm', 'Handling +8%.', () => { player.handlingMul += 0.08; }); completeMiniMission(miniMissions.shards, 'Sunspun Charm gained.', 45); }
-      else showToast(`<strong>Sun shard ${miniMissions.shards.found}/3.</strong> +4 stones.`, 3.2);
-      healPlayer(8);
-      updateHud();
-    }
-  }
-  for (const shard of miniMissions.glassShards.markers) {
-    if (shard.taken) continue;
-    shard.marker.rotation.y += dt * 2.6;
-    shard.marker.position.y = groundY(shard.x, shard.z) + 1.7 + Math.sin(state.time * 2.8 + shard.x) * 0.22;
-    if (Math.hypot(player.pos.x - shard.x, player.pos.z - shard.z) < 3.4) {
-      shard.taken = true;
-      shard.marker.visible = false;
-      shard.beam.visible = false;
-      miniMissions.glassShards.found++;
-      player.stones += 4;
-      spawnParticles(shard.marker.position.clone(), 36, 0x8ee8ff, 4.5, 0.75, -3);
-      if (miniMissions.glassShards.found >= miniMissions.glassShards.needed) { grantRelic('glassheart-charm', 'Glassheart Charm', 'Health +15.', () => { player.maxHp += 15; healPlayer(15); }); completeMiniMission(miniMissions.glassShards, 'Glassheart Charm gained.', 40); }
-      else showToast(`<strong>Glass shard ${miniMissions.glassShards.found}/3.</strong> +4 stones.`, 3.2);
-      healPlayer(8);
-      updateHud();
-    }
-  }
-  for (const ring of miniMissions.windRings.markers) {
-    if (ring.taken) continue;
-    ring.marker.rotation.z += dt * 0.8;
-    ring.marker.position.y = groundY(ring.x, ring.z) + 2.8 + Math.sin(state.time * 2 + ring.z) * 0.18;
-    if (Math.hypot(player.pos.x - ring.x, player.pos.z - ring.z) < 3.6 && Math.abs(player.speed) > 5) {
-      ring.taken = true;
-      ring.marker.visible = false;
-      miniMissions.windRings.found++;
-      player.speed = Math.min(30, player.speed + 7);
-      player.dashCd = 0;
-      spawnParticles(ring.marker.position.clone(), 42, 0x8ee8ff, 5, 0.7, -2);
-      if (miniMissions.windRings.found >= miniMissions.windRings.needed) { grantRelic('zephyr-loop', 'Zephyr Loop', 'Gust dash recharges 25% faster.', () => { player.dashCdMul *= 0.75; }); completeMiniMission(miniMissions.windRings, 'Zephyr Loop gained.', 40); }
-      else showToast(`<strong>Wind ring ${miniMissions.windRings.found}/3.</strong> Dash refreshed.`, 3.2);
-      updateHud();
-    }
-  }
-}
-function miniMissionSummary() {
-  const done = [miniMissions.shards, miniMissions.glassShards, miniMissions.caveRelic, miniMissions.traveler, miniMissions.windRings, miniMissions.tornadoRides].filter((m) => m.complete).length;
-  return `Side ${done}/6 · Shards ${miniMissions.shards.found}/3 · Glass ${miniMissions.glassShards.found}/3 · Rings ${miniMissions.windRings.found}/3 · Rides ${miniMissions.tornadoRides.found}/2`;
-}
-function getStats() {
-  return {
-    level: player.level, xp: player.xp, xpNext: player.xpNext,
-    hp: Math.ceil(player.hp), maxHp: player.maxHp,
-    sailSpeed: Math.round(24 * player.sailMul),
-    handling: Math.round(player.handlingMul * 100),
-    weaponDamage: Math.round(30 * player.damageMul),
-    firePotDamage: Math.round(58 * player.damageMul),
-    water: Math.round(player.water), waterCapacity: player.waterCapacity,
-    upgrades: { ...player.upgrades },
-    relics: player.relics.map((relic) => ({ ...relic })),
-  };
-}
-function grantRelic(id, name, effect, apply) {
-  if (player.relics.some((relic) => relic.id === id)) return false;
-  apply?.();
-  player.relics.push({ id, name, effect });
-  showToast(`<strong>Relic gained: ${name}.</strong> ${effect}`, 5);
-  audio.quest();
-  updateHud();
-  return true;
-}
-let questLogSignature = '';
-function renderQuestLog(force = false) {
-  if (!state.questLogOpen && !force) return;
-  const stats = getStats();
-  const mainQuests = [
-    'Fetch water from Sun Oasis',
-    'Return water to Wanderer Camp',
-    'Investigate Mirage Oasis',
-    'Defeat the giant sandworm',
-    'Fetch clean water from the revealed pool',
-    'Deliver final water to camp',
-  ];
-  const sideQuests = [
-    { title: 'Sun Shards', detail: `${miniMissions.shards.found}/3 found. Reward: Sunspun Charm`, complete: miniMissions.shards.complete },
-    { title: 'Glass Shards', detail: `${miniMissions.glassShards.found}/3 found at Glass Dunes. Reward: Glassheart Charm`, complete: miniMissions.glassShards.complete },
-    { title: 'Whisper Cave Relic', detail: 'Reward: Whisper Relic, weapon damage up', complete: miniMissions.caveRelic.complete },
-    { title: 'Traveler Supplies', detail: 'Reward: Route Map, handling up', complete: miniMissions.traveler.complete },
-    { title: 'Wind Rings', detail: `${miniMissions.windRings.found}/3 passed. Reward: Zephyr Loop`, complete: miniMissions.windRings.complete },
-    { title: 'Tornado Rides', detail: `${miniMissions.tornadoRides.found}/2 rides. Reward: Storm Sail`, complete: miniMissions.tornadoRides.complete },
-  ];
-  const signature = JSON.stringify([state.questStage, state.questComplete, stats, sideQuests]);
-  if (!force && signature === questLogSignature) return;
-  questLogSignature = signature;
-  $('quest-log-stats').innerHTML = `Level ${stats.level} · XP ${stats.xp}/${stats.xpNext}<br>Health ${stats.hp}/${stats.maxHp} · Sail ${stats.sailSpeed} · Handling ${stats.handling}%<br>Weapon ${stats.weaponDamage} · Fire pot ${stats.firePotDamage} · Water ${stats.water}/${stats.waterCapacity}<br>Upgrades: Sail ${stats.upgrades.sail} · Board ${stats.upgrades.board} · Weapon ${stats.upgrades.weapon}`;
-  $('quest-log-main').innerHTML = mainQuests.map((title, index) => {
-    const done = state.questComplete || index < state.questStage;
-    const active = !state.questComplete && index === state.questStage;
-    return `<div class="quest-entry ${done ? 'done' : active ? 'active' : ''}"><span class="quest-mark">${done ? '✓' : active ? '◆' : '○'}</span><span><strong>${title}</strong>${active ? `<br>${questInfo().text}` : ''}</span></div>`;
-  }).join('');
-  $('quest-log-side').innerHTML = sideQuests.map((quest) => `<div class="quest-entry ${quest.complete ? 'done' : ''}"><span class="quest-mark">${quest.complete ? '✓' : '○'}</span><span><strong>${quest.title}</strong><br>${quest.detail}</span></div>`).join('');
-  $('quest-log-relics').innerHTML = player.relics.length
-    ? player.relics.map((relic) => `<div class="quest-entry done"><span class="quest-mark">◆</span><span><strong>${relic.name}</strong><br>${relic.effect}</span></div>`).join('')
-    : '<div class="quest-entry"><span class="quest-mark">○</span><span>No relics yet. Explore caves and finish side missions.</span></div>';
-}
-function toggleQuestLog(force) {
-  state.questLogOpen = typeof force === 'boolean' ? force : !state.questLogOpen;
-  $('quest-log').classList.toggle('hidden', !state.questLogOpen);
-  if (state.questLogOpen) { renderQuestLog(true); $('toast').classList.add('hidden'); $('location-label').classList.remove('show'); }
-  return state.questLogOpen;
 }
 
 function createBurrower(x, z) {
@@ -1237,15 +959,13 @@ function createBurrower(x, z) {
   for (let i = 0; i < 7; i++) cone(0.16, 0.62, materials.darkStone, 0, 1.55 - i * 0.06, 0.25 - i * 0.48, group, 6).rotation.x = -0.35;
   const mound = cone(1.55, 0.72, materials.sandDark, x, y + 0.18, z, scene, 18);
   mound.scale.z = 0.78;
-  const bar = document.createElement('div');
-  bar.className = 'enemy-bar';
-  bar.innerHTML = `<div class="enemy-name">Sand Maw</div><div class="track"><div class="fill"></div></div>`;
-  $('enemy-bars').appendChild(bar);
+  // Sand maws are racing hazards now: they slow the board on contact,
+  // they cannot be killed and give no XP.
   const enemy = {
-    type: 'burrower', name: 'Sand Maw', group, segments, mound, bar, barFill: bar.querySelector('.fill'),
+    type: 'burrower', name: 'Sand Maw', group, segments, mound,
     home: new THREE.Vector3(x, y, z), pos: group.position,
-    hp: 82, maxHp: 82, damage: 10, xp: 46, speed: rand(6.8, 8.0), aggroRadius: 17, leashRadius: 34,
-    state: 'dormant', stateT: rand(1, 5), attackCd: 0, flashT: 0, stunT: 0, dead: false, deathT: 0,
+    speed: rand(6.8, 8.0), aggroRadius: 17, leashRadius: 34,
+    state: 'dormant', stateT: rand(1, 5), attackCd: 0,
     heading: rand(0, Math.PI * 2), leapT: 0, vy: 0,
   };
   burrowers.push(enemy);
@@ -1254,48 +974,6 @@ function createBurrower(x, z) {
 function createBurrowers() {
   const spots = [[34, 18], [-44, -38], [22, -58], [66, 18], [-72, -48], [52, -68], [112, 42], [-128, -34], [86, -132], [-38, 132]];
   spots.forEach(([x, z]) => createBurrower(x, z));
-}
-
-function createRaptor(homeX = PLACES.ruins.x, homeZ = PLACES.ruins.z) {
-  const group = new THREE.Group();
-  scene.add(group);
-  const bodyMat = new THREE.MeshStandardMaterial({ color: 0x6d4c9f, roughness: 0.82 });
-  const wingMat = new THREE.MeshStandardMaterial({ color: 0x3d2a63, roughness: 0.88, side: THREE.DoubleSide });
-  const body = sphere(0.62, bodyMat, 0, 0, 0, group, 14, 10);
-  body.scale.set(0.82, 0.72, 1.55);
-  sphere(0.38, bodyMat, 0, 0.22, 0.92, group, 12, 9);
-  cone(0.22, 0.78, materials.gold, 0, 0.16, 1.48, group, 8).rotation.x = Math.PI / 2;
-  for (const side of [-1, 1]) sphere(0.075, new THREE.MeshBasicMaterial({ color: 0xffd166 }), side * 0.2, 0.38, 1.18, group, 8, 6).castShadow = false;
-  const wings = [];
-  for (const side of [-1, 1]) {
-    const wing = new THREE.Group();
-    wing.position.set(side * 0.42, 0.22, 0.05);
-    group.add(wing);
-    const shape = new THREE.Shape();
-    shape.moveTo(0, 0); shape.lineTo(side * 2.8, 0.55); shape.lineTo(side * 3.5, -0.45); shape.lineTo(side * 1.35, -0.72); shape.lineTo(0, -0.42);
-    const geo = new THREE.ShapeGeometry(shape);
-    geo.rotateX(-Math.PI / 2);
-    mesh(geo, wingMat, 0, 0, 0, wing);
-    wings.push({ wing, side });
-  }
-  const tail = cone(0.42, 1.35, wingMat, 0, 0, -1.25, group, 7);
-  tail.rotation.x = -Math.PI / 2;
-  tail.scale.x = 1.5;
-  const bar = document.createElement('div');
-  bar.className = 'enemy-bar';
-  bar.innerHTML = `<div class="enemy-name">Dune Raptor</div><div class="track"><div class="fill"></div></div>`;
-  $('enemy-bars').appendChild(bar);
-  const raptor = {
-    type: 'raptor', name: 'Dune Raptor', group, wings, bar, barFill: bar.querySelector('.fill'),
-    home: new THREE.Vector3(homeX, groundY(homeX, homeZ) + 17, homeZ),
-    pos: group.position, hp: 58, maxHp: 58, damage: 9, xp: 52,
-    state: 'roost', stateT: 0, angle: rand(0, Math.PI * 2), center: new THREE.Vector3(homeX, groundY(homeX, homeZ), homeZ),
-    aggroRadius: 30, leashRadius: 52,
-    flashT: 0, stunT: 0, dead: false, deathT: 0, attackCd: 0,
-  };
-  group.position.copy(raptor.home);
-  raptors.push(raptor);
-  return raptor;
 }
 
 function createBuzzard(homeX, homeZ) {
@@ -1323,17 +1001,15 @@ function createBuzzard(homeX, homeZ) {
   }
   const tail = box(1.15, 0.08, 0.95, wingMat, 0, 0, -1.25, group);
   tail.rotation.x = 0.12;
-  const bar = document.createElement('div');
-  bar.className = 'enemy-bar';
-  bar.innerHTML = `<div class="enemy-name">Buzzard</div><div class="track"><div class="fill"></div></div>`;
-  $('enemy-bars').appendChild(bar);
+  // Buzzards circle overhead and buffet the board on a dive: a slowdown,
+  // never damage. No health bar, no death.
   const buzzard = {
-    type: 'buzzard', name: 'Buzzard', group, wings, bar, barFill: bar.querySelector('.fill'),
+    type: 'buzzard', name: 'Buzzard', group, wings,
     home: new THREE.Vector3(homeX, groundY(homeX, homeZ) + 16, homeZ),
-    pos: group.position, hp: 46, maxHp: 46, damage: 7, xp: 42,
+    pos: group.position,
     state: 'roost', stateT: 0, angle: rand(0, Math.PI * 2), center: new THREE.Vector3(homeX, groundY(homeX, homeZ), homeZ),
     aggroRadius: 27, leashRadius: 48,
-    flashT: 0, stunT: 0, dead: false, deathT: 0, attackCd: 0,
+    attackCd: 0,
   };
   group.position.copy(buzzard.home);
   buzzards.push(buzzard);
@@ -1346,90 +1022,6 @@ function createBuzzards() {
   createBuzzard(PLACES.glassDunes.x + 12, PLACES.glassDunes.z - 10);
   createBuzzard(PLACES.hollowCave.x - 12, PLACES.hollowCave.z + 10);
   createBuzzard(PLACES.ruins.x - 16, PLACES.ruins.z + 12);
-}
-
-function createMimic() {
-  const place = PLACES.mirageOasis;
-  const y = groundY(place.x, place.z);
-
-  // Trap oasis jaws: a ring of sand slabs and teeth that visibly closes
-  // over the pool before the worm erupts.
-  const trapGroup = new THREE.Group();
-  trapGroup.position.set(place.x, y, place.z);
-  scene.add(trapGroup);
-  const jawMat = new THREE.MeshStandardMaterial({ color: 0x9a6a42, roughness: 1, flatShading: true });
-  const trapJaws = [];
-  for (let i = 0; i < 14; i++) {
-    const a = (i / 14) * Math.PI * 2;
-    const jaw = new THREE.Group();
-    jaw.position.set(Math.cos(a) * 6.4, 0.18, Math.sin(a) * 6.4);
-    jaw.rotation.y = -a + Math.PI / 2;
-    trapGroup.add(jaw);
-    const slab = mesh(new THREE.DodecahedronGeometry(1.55, 0), jawMat, 0, 0.25, 0, jaw);
-    slab.scale.set(1.15, 0.42, 1.65);
-    const tooth = cone(0.34, 1.7, materials.bone, 0, 0.75, -1.15, jaw, 7);
-    tooth.rotation.x = -0.9;
-    trapJaws.push({ jaw, angle: a });
-  }
-  trapGroup.visible = false;
-
-  const group = new THREE.Group();
-  group.position.set(place.x, y - 24, place.z);
-  scene.add(group);
-  const flesh = new THREE.MeshStandardMaterial({ color: 0x8e3b4f, roughness: 0.78, flatShading: true });
-  const darkFlesh = new THREE.MeshStandardMaterial({ color: 0x552338, roughness: 0.86, flatShading: true });
-  const belly = new THREE.MeshStandardMaterial({ color: 0xd9a06b, roughness: 0.9, flatShading: true });
-  const segments = [];
-  // Towering segmented spine: about 19 units tall and 25 long, dwarfing the boat.
-  const spine = [
-    [0, 2.2, -11.5, 2.0], [0, 3.4, -8.6, 2.7], [0, 5.2, -5.8, 3.3],
-    [0, 7.6, -3.4, 3.8], [0, 10.4, -1.4, 4.15], [0, 13.2, 0.4, 4.35],
-    [0, 15.7, 2.2, 4.25],
-  ];
-  spine.forEach(([x, sy, z, r], i) => {
-    const seg = sphere(r, i % 2 ? belly : flesh, x, sy, z, group, 22, 15);
-    seg.scale.set(1, 0.92, 1.08);
-    segments.push(seg);
-    const ridge = cone(r * 0.24, r * 0.85, darkFlesh, x, sy + r * 0.92, z - r * 0.18, group, 7);
-    ridge.rotation.x = -0.35;
-  });
-  const head = sphere(4.35, flesh, 0, 16.4, 4.4, group, 26, 18);
-  head.scale.set(1, 0.94, 1.05);
-  const mouth = mesh(
-    new THREE.CircleGeometry(3.15, 36),
-    new THREE.MeshBasicMaterial({ color: 0x1b0712, side: THREE.DoubleSide }),
-    0, 16.35, 8.55, group,
-  );
-  mouth.castShadow = false;
-  const lip = mesh(new THREE.TorusGeometry(3.25, 0.52, 10, 40), darkFlesh, 0, 16.35, 8.62, group);
-  lip.castShadow = true;
-  const tongue = sphere(1.65, new THREE.MeshStandardMaterial({ color: 0xd95d7a, roughness: 0.55 }), 0, 15.45, 8.15, group, 18, 12);
-  tongue.scale.set(1.15, 0.34, 0.8);
-  const teeth = [];
-  for (let i = 0; i < 30; i++) {
-    const a = (i / 30) * Math.PI * 2;
-    const tooth = cone(0.34, 1.75, materials.bone, Math.cos(a) * 2.95, 16.35 + Math.sin(a) * 2.95, 8.95, group, 7);
-    tooth.rotation.z = a + Math.PI / 2;
-    tooth.rotation.x = 0.18;
-    teeth.push(tooth);
-  }
-  const eyes = [];
-  for (const side of [-1, 1]) {
-    const eye = sphere(0.52, new THREE.MeshStandardMaterial({ color: 0xfff3cf, roughness: 0.35 }), side * 2.65, 19.15, 6.7, group, 16, 12);
-    const pupil = sphere(0.22, new THREE.MeshBasicMaterial({ color: 0x1b1020 }), side * 2.65, 19.2, 7.18, group, 10, 8);
-    pupil.castShadow = false;
-    eyes.push({ eye, pupil, side });
-  }
-  mimic = {
-    type: 'mimic', name: 'Giant Sandworm', group, body: head, segments, mouth, tongue, teeth, eyes,
-    trapGroup, trapJaws,
-    pos: group.position, home: new THREE.Vector3(place.x, y, place.z),
-    hp: 480, maxHp: 480, damage: 20, xp: 260, speed: 9.2, aggroRadius: 24, leashRadius: 68,
-    state: 'dormant', stateT: 0, attackCd: 1.2, flashT: 0, stunT: 0, dead: false, deathT: 0,
-    heading: 0, lungeT: 0, revealed: false,
-  };
-  group.visible = false;
-  return mimic;
 }
 
 function createTornado(x, z) {
@@ -1460,7 +1052,6 @@ function createTornadoes() {
 }
 
 const keys = new Set();
-const mouse = { x: initialViewport.width / 2, y: initialViewport.height / 2, down: false };
 let cameraYaw = Math.PI;
 let cameraPitch = 0.34;
 // First-person view: fpLookYaw/fpPitch are the desktop mouse-look offsets
@@ -1469,10 +1060,6 @@ let cameraPitch = 0.34;
 let fpLookYaw = 0;
 let fpPitch = -0.04;
 let fpBobPhase = 0;
-let aimPoint = new THREE.Vector3(0, 5, 35);
-const raycaster = new THREE.Raycaster();
-let aimMarker = null;
-let heldFire = null;
 
 function showToast(html, seconds = 4.2) {
   const toast = $('toast');
@@ -1486,262 +1073,11 @@ function showLocation(name) {
   el.classList.add('show');
   state.locationTimer = 2.6;
 }
-function questInfo() {
-  switch (state.questStage) {
-    case 0: return { title: 'The First Fetch', text: 'Sail to Sun Oasis, slow down, and fetch water.', target: PLACES.sunOasis, progress: `Water ${Math.round(player.water / player.waterCapacity * 100)}%` };
-    case 1: return { title: 'Return to Camp', text: 'Carry the water back to Wanderer Camp.', target: PLACES.camp, progress: `Water ${Math.round(player.water / player.waterCapacity * 100)}%` };
-    case 2: return { title: 'The Second Oasis', text: 'Fetch more water from Mirage Oasis. Watch the pool closely.', target: PLACES.mirageOasis, progress: 'Something feels wrong' };
-    case 3: return { title: 'Giant Sandworm', text: 'The trap oasis closed shut. Outrun the giant sandworm and shoot it down.', target: mimic?.pos || PLACES.mirageOasis, progress: mimic ? `Sandworm health ${Math.max(0, Math.ceil(mimic.hp))}` : '' };
-    case 4: return { title: 'Real Water', text: 'The sandworm is dead. Fetch clean water from the revealed pool.', target: PLACES.mirageOasis, progress: `Water ${Math.round(player.water / player.waterCapacity * 100)}%` };
-    case 5: return { title: 'Bring It Home', text: 'Deliver the final water to Wanderer Camp.', target: PLACES.camp, progress: `Water ${Math.round(player.water / player.waterCapacity * 100)}%` };
-    default: return { title: 'Free Wanderer', text: 'The camp is safe. Roam the dunes, hunt monsters, and chase tornado shortcuts.', target: null, progress: `Score ${state.score}` };
-  }
-}
-function setQuest(stage) {
-  state.questStage = stage;
-  updateHud();
-}
-function gainXp(amount, label = '') {
-  player.xp += amount;
-  state.score += amount * 10;
-  if (label) showToast(`<strong>+${amount} XP</strong> ${label}`, 2.6);
-  if (player.xp >= player.xpNext && state.mode === 'playing') {
-    player.xp -= player.xpNext;
-    player.level++;
-    player.xpNext = Math.round(player.xpNext * 1.45);
-    state.mode = 'levelup';
-    const stats = getStats();
-    $('choice-sail-text').textContent = `Sail ${stats.sailSpeed} to ${Math.round(24 * (player.sailMul + 0.14))}, handling ${stats.handling}% to ${stats.handling + 6}%`;
-    $('choice-hull-text').textContent = `Health ${stats.maxHp} to ${stats.maxHp + 30}, water cap ${stats.waterCapacity} to ${stats.waterCapacity + 20}, handling +8%`;
-    $('choice-weapon-text').textContent = `Stone damage ${stats.weaponDamage} to ${Math.round(30 * (player.damageMul + 0.3))}, fire pot ${stats.firePotDamage} to ${Math.round(58 * (player.damageMul + 0.3))}`;
-    $('level-screen').classList.remove('hidden');
-    audio.level();
-  }
-  updateHud();
-}
-function healPlayer(amount) {
-  player.hp = clamp(player.hp + amount, 0, player.maxHp);
-  spawnDamageNumber(player.pos.clone().add(new THREE.Vector3(0, 2.4, 0)), `+${Math.round(amount)}`, 'heal');
-  updateHud();
-}
-function damagePlayer(amount, sourcePos = null, knock = 0) {
-  if (state.mode !== 'playing' || player.invulnT > 0 || player.hp <= 0) return;
-  player.hp = Math.max(0, player.hp - amount);
-  player.hurtT = 0.32;
-  player.invulnT = 0.75;
-  state.shake = Math.max(state.shake, 0.32);
-  $('damage-flash').style.opacity = '1';
-  setTimeout(() => { $('damage-flash').style.opacity = '0'; }, 120);
-  spawnDamageNumber(player.pos.clone().add(new THREE.Vector3(0, 2.5, 0)), `-${Math.round(amount)}`, 'player');
-  spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 1.2, 0)), 16, 0xff5d5d, 3.4, 0.5, -4);
-  if (sourcePos && knock) {
-    const dir = player.pos.clone().sub(sourcePos).setY(0).normalize();
-    player.pos.addScaledVector(dir, knock);
-    player.speed *= 0.72;
-  }
-  audio.hurt();
-  if (player.hp <= 0) die();
-  updateHud();
-}
-function die() {
-  state.mode = 'dead';
-  player.deadT = 0;
-  player.water = 0;
-  $('death-screen').classList.remove('hidden');
-  $('crosshair').classList.add('hidden');
-  audio.roar();
-}
-function respawn() {
-  player.hp = player.maxHp;
-  player.pos.set(0, groundY(0, 61) + 0.12, 61);
-  player.heading = Math.PI;
-  cameraYaw = Math.PI;
-  fpLookYaw = 0;
-  fpPitch = -0.04;
-  player.speed = 0;
-  player.vy = 0;
-  player.airborne = false;
-  player.invulnT = 2;
-  // Dying mid-fight used to leave the worm frozen far away; park it back
-  // under Mirage Oasis so the rematch starts clean instead of healing off-screen.
-  if (mimic && !mimic.dead && !['dormant', 'calm'].includes(mimic.state)) {
-    mimic.state = 'calm';
-    mimic.stateT = 0;
-    mimic.pos.set(mimic.home.x, mimic.home.y - 24, mimic.home.z);
-    mimic.group.visible = false;
-    $('mimic-card').classList.add('hidden');
-  }
-  if (state.questStage === 1) setQuest(0);
-  if (state.questStage === 5) setQuest(mimic?.dead ? 4 : 2);
-  state.mode = 'playing';
-  $('death-screen').classList.add('hidden');
-  $('crosshair').classList.remove('hidden');
-  showToast('You wake at camp. The sail is patched and ready.', 3.5);
-  updateHud();
-}
-
-function allMonsters() {
-  return [...burrowers, ...raptors, ...buzzards, ...(mimic ? [mimic] : [])];
-}
-function damageMonster(monster, amount, hitPos, firePot = false) {
-  if (!monster || monster.dead || monster.state === 'dormant' || monster.state === 'hidden') return;
-  monster.hp -= amount;
-  monster.flashT = 0.16;
-  monster.stunT = Math.max(monster.stunT || 0, firePot ? 1.15 : 0.42);
-  // Crosshair hit flash: the only hit feedback that is always in view in
-  // first person, on top of the damage number and particles.
-  const crosshairEl = $('crosshair');
-  crosshairEl.classList.add('hit');
-  setTimeout(() => crosshairEl.classList.remove('hit'), 130);
-  spawnDamageNumber(hitPos.clone().add(new THREE.Vector3(0, 1.2, 0)), `${Math.round(amount)}`);
-  spawnParticles(hitPos, firePot ? 42 : 24, firePot ? 0xff7a36 : 0xffd166, firePot ? 6.5 : 4.5, 0.72, -5);
-  if (monster.type === 'burrower') {
-    const away = monster.pos.clone().sub(player.pos).setY(0).normalize();
-    monster.pos.addScaledVector(away, firePot ? 2.4 : 1.1);
-  }
-  if (monster.type === 'mimic') {
-    monster.speed = Math.max(5.4, monster.speed - (firePot ? 0.55 : 0.22));
-    state.shake = Math.max(state.shake, firePot ? 0.34 : 0.18);
-  }
-  audio.hit();
-  if (monster.hp <= 0) killMonster(monster);
-  updateHud();
-}
-function killMonster(monster) {
-  monster.dead = true;
-  monster.deathT = 0;
-  monster.state = 'dead';
-  state.kills++;
-  spawnParticles(monster.pos.clone().add(new THREE.Vector3(0, monster.type === 'mimic' ? 8 : 1.5, 0)), monster.type === 'mimic' ? 220 : 55, monster.type === 'mimic' ? 0xff8c42 : 0xffd166, monster.type === 'mimic' ? 13 : 6, 1.25, -4.5);
-  if (monster.bar) monster.bar.style.display = 'none';
-  if (monster.type === 'mimic') {
-    $('mimic-card').classList.add('hidden');
-    resetTrapOasis();
-    if (!state.bossRewardClaimed) {
-      state.bossRewardClaimed = true;
-      state.score += 500;
-      player.stones += 12;
-      player.firePots += 3;
-      grantRelic('wormheart-sigil', 'Wormheart Sigil', 'Health +25, weapon damage +20%, sail speed +10%.', () => {
-        player.maxHp += 25;
-        player.damageMul += 0.2;
-        player.sailMul += 0.1;
-      });
-      player.hp = player.maxHp;
-    }
-    showToast('<strong>The giant sandworm collapses.</strong> Wormheart Sigil claimed. Clean water bubbles up.', 6);
-    audio.roar();
-    if (state.questStage <= 3) setQuest(4);
-  } else {
-    const lootStones = monster.type === 'buzzard' ? 4 : 6;
-    player.stones += lootStones;
-    if (state.kills % 4 === 0) player.firePots += 1;
-    showToast(`<strong>${monster.name} defeated.</strong> Loot: +${lootStones} stones${state.kills % 4 === 0 ? ', +1 fire pot' : ''}.`, 3.2);
-  }
-  gainXp(monster.xp, monster.name);
-}
-
-function updateAim() {
-  // First-person aim: the crosshair is fixed at screen centre, so aim is the
-  // ray straight out of the camera (the wanderer's eyes), not the mouse
-  // position. March it to the ground the same way as before so the catapult
-  // still fires at the point under the crosshair, clamped to 7..68 m.
-  const ndc = new THREE.Vector2(0, 0);
-  raycaster.setFromCamera(ndc, camera);
-  const origin = raycaster.ray.origin;
-  const dir = raycaster.ray.direction;
-  let prevT = 0;
-  let found = null;
-  for (let t = 2; t <= 125; t += 2) {
-    const p = origin.clone().addScaledVector(dir, t);
-    if (p.y <= groundY(p.x, p.z) + 0.4) {
-      let lo = prevT, hi = t;
-      for (let i = 0; i < 10; i++) {
-        const mid = (lo + hi) / 2;
-        const mp = origin.clone().addScaledVector(dir, mid);
-        if (mp.y <= groundY(mp.x, mp.z) + 0.4) hi = mid; else lo = mid;
-      }
-      found = origin.clone().addScaledVector(dir, hi);
-      break;
-    }
-    prevT = t;
-  }
-  if (!found) found = origin.clone().addScaledVector(dir, 68);
-  const fromPlayer = found.clone().sub(player.pos).setY(0);
-  const dist = fromPlayer.length();
-  if (dist > 68) found.copy(player.pos).addScaledVector(fromPlayer.normalize(), 68);
-  if (dist < 7 && dist > 0.01) found.copy(player.pos).addScaledVector(fromPlayer.normalize(), 7);
-  found.y = Math.max(found.y, groundY(found.x, found.z) + 0.7);
-  aimPoint.copy(found);
-}
-function getCatapultShot(firePot = false) {
-  const start = new THREE.Vector3();
-  player.catapultArm.getWorldPosition(start);
-  start.y += 1.15;
-  const target = aimPoint.clone();
-  target.y = Math.max(target.y, groundY(target.x, target.z) + 1.05);
-  const speed = firePot ? FIRE_POT_SPEED : SHOT_SPEED;
-  const vel = target.clone().sub(start);
-  if (vel.lengthSq() < 0.001) vel.set(Math.sin(player.heading), 0, Math.cos(player.heading));
-  vel.normalize().multiplyScalar(speed);
-  return { start, target, vel, speed, gravity: 0 };
-}
-
-function createAimMarker() {
-  aimMarker = new THREE.Group();
-  const ring = mesh(
-    new THREE.TorusGeometry(1.05, 0.07, 8, 36),
-    new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.95, depthWrite: false }),
-    0, 0, 0, aimMarker,
-  );
-  ring.rotation.x = Math.PI / 2;
-  ring.castShadow = false;
-  const dot = sphere(0.16, new THREE.MeshBasicMaterial({ color: 0xff8c42, transparent: true, opacity: 0.95, depthWrite: false }), 0, 0.05, 0, aimMarker, 10, 8);
-  dot.castShadow = false;
-  aimMarker.visible = false;
-  scene.add(aimMarker);
-}
-function updateAimMarker() {
-  if (!aimMarker) return;
-  const visible = state.mode === 'playing';
-  aimMarker.visible = visible;
-  if (!visible) return;
-  aimMarker.position.copy(aimPoint);
-  aimMarker.position.y = groundY(aimPoint.x, aimPoint.z) + 0.22;
-  const pulse = 1 + Math.sin(state.time * 6) * 0.08;
-  aimMarker.scale.setScalar(pulse);
-}
-
-function fireCatapult(firePot = false) {
-  if (state.mode !== 'playing' || player.reload > 0) return false;
-  if (firePot && player.firePots <= 0) {
-    if (state.time - state.ammoToastAt > 2.5) { showToast('No fire pots left. Find a red pot in the dunes.', 2.4); state.ammoToastAt = state.time; }
-    return false;
-  }
-  if (!firePot && player.stones <= 0) {
-    if (state.time - state.ammoToastAt > 2.5) { showToast('No stones left. Sail over a stone pile to reload.', 2.4); state.ammoToastAt = state.time; }
-    return false;
-  }
-  updateAim();
-  if (firePot) player.firePots--; else player.stones--;
-  player.reload = firePot ? FIRE_POT_RELOAD : STONE_RELOAD;
-  player.fireAnim = 0.22;
-  const { start, vel } = getCatapultShot(firePot);
-  const meshObj = firePot
-    ? cylinder(0.28, 0.38, 0.58, new THREE.MeshStandardMaterial({ color: 0xb84a39, emissive: 0xff5d1f, emissiveIntensity: 0.65, roughness: 0.65 }), start.x, start.y, start.z, scene, 11)
-    : sphere(0.31, materials.rock, start.x, start.y, start.z, scene, 11, 8);
-  if (firePot) {
-    const flame = cone(0.24, 0.62, new THREE.MeshBasicMaterial({ color: 0xff8c42, transparent: true, opacity: 0.88, blending: THREE.AdditiveBlending, depthWrite: false }), 0, 0.58, 0, meshObj, 9);
-    flame.castShadow = false;
-  }
-  projectiles.push({
-    mesh: meshObj, pos: meshObj.position, vel, hostile: false, firePot,
-    damage: (firePot ? 58 : 30) * player.damageMul, life: 1.25, radius: firePot ? 2.6 : 1.15, straight: true,
-  });
-  spawnParticles(start, 12, 0xffe2a8, 2.4, 0.42, -2);
-  audio.fire(firePot);
-  updateHud();
-  return true;
+function segmentPointDistance(a, b, point) {
+  const ab = b.clone().sub(a);
+  const lenSq = ab.lengthSq();
+  const t = lenSq ? clamp(point.clone().sub(a).dot(ab) / lenSq, 0, 1) : 0;
+  return a.clone().addScaledVector(ab, t).distanceTo(point);
 }
 function fireSpike(from, targetPos) {
   const start = from.clone();
@@ -1749,62 +1085,23 @@ function fireSpike(from, targetPos) {
   vel.y += 2.2;
   const spike = cone(0.11, 0.82, new THREE.MeshStandardMaterial({ color: 0xd8f3b0, roughness: 0.55 }), start.x, start.y, start.z, scene, 7);
   spike.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), vel.clone().normalize());
-  projectiles.push({ mesh: spike, pos: spike.position, vel, hostile: true, firePot: false, damage: 6, life: 2.4, radius: 0.75 });
+  projectiles.push({ mesh: spike, pos: spike.position, vel, hostile: true, damage: 6, life: 2.4, radius: 0.75 });
   audio.noise(0.08, 0.05, 1500);
 }
-function explodeProjectile(projectile, hitPos) {
-  if (projectile.firePot) {
-    spawnParticles(hitPos, 58, 0xff7a36, 7.5, 0.85, -4);
-    spawnParticles(hitPos, 30, 0xffd166, 5, 0.65, -3);
-    state.shake = Math.max(state.shake, 0.22);
-    audio.noise(0.34, 0.2, 360);
-    audio.tone(92, 0.34, 'triangle', 0.2, -35);
-    for (const monster of allMonsters()) {
-      if (monster.dead || monster.state === 'dormant' || monster.state === 'hidden') continue;
-      const centers = monster.type === 'mimic'
-        ? [monster.pos.clone().add(new THREE.Vector3(0, 7.5, 0)), monster.pos.clone().add(new THREE.Vector3(0, 16.4, 0))]
-        : [monster.pos.clone().add(new THREE.Vector3(0, 1, 0))];
-      const center = centers[0];
-      if (centers.some((candidate) => candidate.distanceTo(hitPos) < projectile.radius + (monster.type === 'mimic' ? 8.6 : 1.2))) {
-        damageMonster(monster, projectile.damage, center, true);
-      }
-    }
-  } else {
-    spawnParticles(hitPos, 18, 0xe8c48a, 3.6, 0.55, -5);
-  }
-}
-function segmentPointDistance(a, b, point) {
-  const ab = b.clone().sub(a);
-  const lenSq = ab.lengthSq();
-  const t = lenSq ? clamp(point.clone().sub(a).dot(ab) / lenSq, 0, 1) : 0;
-  return a.clone().addScaledVector(ab, t).distanceTo(point);
-}
+// Spikes only: the catapult is gone, so the only projectiles are hostile
+// cactus spikes. A spike that reaches the board slows it, never damages it.
 function updateProjectiles(dt) {
   for (let i = projectiles.length - 1; i >= 0; i--) {
     const p = projectiles[i];
     p.life -= dt;
     const prev = p.pos.clone();
-    if (p.hostile) p.vel.y -= 7 * dt; // Player shots are straight: no gravity.
+    p.vel.y -= 7 * dt;
     p.pos.addScaledVector(p.vel, dt);
     p.mesh.rotation.x += dt * 7;
     p.mesh.rotation.z += dt * 5;
     let remove = p.life <= 0;
-    if (!p.hostile) {
-      for (const monster of allMonsters()) {
-        if (monster.dead || monster.state === 'dormant' || monster.state === 'hidden' || monster.state === 'closing') continue;
-        const centers = monster.type === 'mimic'
-          ? [monster.pos.clone().add(new THREE.Vector3(0, 7.5, 0)), monster.pos.clone().add(new THREE.Vector3(0, 16.4, 0))]
-          : [monster.pos.clone().add(new THREE.Vector3(0, (monster.type === 'raptor' || monster.type === 'buzzard') ? 0 : 1.05, 0))];
-        const hitRadius = monster.type === 'mimic' ? 8.6 : (monster.type === 'raptor' || monster.type === 'buzzard') ? 1.65 : 1.55;
-        if (centers.some((center) => segmentPointDistance(prev, p.pos, center) < hitRadius)) {
-          if (p.firePot) explodeProjectile(p, p.pos.clone());
-          else damageMonster(monster, p.damage, p.pos.clone(), false);
-          remove = true;
-          break;
-        }
-      }
-    } else if (segmentPointDistance(prev, p.pos, player.pos.clone().add(new THREE.Vector3(0, 1.25, 0))) < 1.25) {
-      damagePlayer(p.damage, p.pos, 0.35);
+    if (!remove && segmentPointDistance(prev, p.pos, player.pos.clone().add(new THREE.Vector3(0, 1.25, 0))) < 1.25) {
+      slowPlayer(0.7, p.pos, 0.35);
       remove = true;
     }
     if (!remove) {
@@ -1813,7 +1110,7 @@ function updateProjectiles(dt) {
         const sample = prev.clone().lerp(p.pos, step / steps);
         if (sample.y <= groundY(sample.x, sample.z) + 0.18) {
           p.pos.copy(sample);
-          explodeProjectile(p, sample.clone());
+          spawnParticles(sample.clone(), 12, 0xd8f3b0, 3, 0.5, -5);
           remove = true;
           break;
         }
@@ -1827,177 +1124,6 @@ function updateProjectiles(dt) {
   }
 }
 
-function nearestInteract() {
-  const candidates = [];
-  const campDist = Math.hypot(player.pos.x - PLACES.camp.x, player.pos.z - PLACES.camp.z);
-  if (campDist < 10) candidates.push({ id: 'camp', dist: player.water > player.waterCapacity * 0.35 ? campDist - 20 : campDist, label: player.water > player.waterCapacity * 0.35 ? 'Deliver water' : 'Rest and resupply' });
-  const keeperDist = Math.hypot(player.pos.x - (PLACES.camp.x + 4), player.pos.z - (PLACES.camp.z - 6));
-  if (keeperDist < 6.5) candidates.push({ id: 'keeper', dist: keeperDist - 1, label: 'Talk to Keeper Sef' });
-  for (const oasis of OASES) {
-    const dist = Math.hypot(player.pos.x - oasis.place.x, player.pos.z - oasis.place.z);
-    if (dist >= 11.5) continue;
-    if (oasis.trap && mimic && !mimic.dead && !['dormant', 'calm'].includes(mimic.state)) continue;
-    const label = player.speed > 8 ? 'Slow down to fetch water' : oasis.trap && mimic?.dead ? 'Fetch clean water' : 'Fetch water';
-    candidates.push({ id: oasis.id, dist, label });
-  }
-  for (const cave of caves) {
-    const dist = Math.hypot(player.pos.x - cave.x, player.pos.z - cave.z);
-    if (dist < 11) candidates.push({ id: `cave:${cave.id}`, dist, label: cave.rewarded ? `Explore ${cave.place.name}` : cave.relic ? 'Recover cave relic' : `Explore ${cave.place.name}` });
-  }
-  const travelerDist = Math.hypot(player.pos.x - PLACES.traveler.x, player.pos.z - PLACES.traveler.z);
-  if (travelerDist < 10) candidates.push({ id: 'traveler', dist: travelerDist, label: miniMissions.traveler.complete ? 'Talk to traveler' : 'Give traveler supplies' });
-  return candidates.sort((a, b) => a.dist - b.dist)[0] || null;
-}
-function setTrapOasisClosed(amount) {
-  const visual = oasisVisuals.get(PLACES.mirageOasis.name);
-  if (visual) {
-    const scale = Math.max(0.04, 1 - amount * 0.96);
-    visual.pool.scale.set(scale, scale, 1);
-    visual.pool.position.y = visual.baseY - amount * 0.55;
-    visual.rim.scale.set(1 - amount * 0.18, 1 - amount * 0.18, 0.45 + amount * 0.8);
-  }
-  if (mimic?.trapGroup) {
-    mimic.trapGroup.visible = amount > 0.01;
-    for (const { jaw, angle } of mimic.trapJaws) {
-      const radius = lerp(6.4, 1.15, amount);
-      jaw.position.set(Math.cos(angle) * radius, 0.18 + amount * 1.65, Math.sin(angle) * radius);
-      jaw.rotation.x = -amount * 0.72;
-    }
-  }
-}
-function resetTrapOasis() {
-  setTrapOasisClosed(0);
-  if (mimic?.trapGroup) mimic.trapGroup.visible = false;
-}
-function triggerMimic() {
-  if (!mimic || (mimic.state !== 'dormant' && mimic.state !== 'calm')) return false;
-  mimic.state = 'closing';
-  mimic.stateT = 0;
-  mimic.revealed = true;
-  mimic.group.visible = false;
-  mimic.pos.set(mimic.home.x, mimic.home.y - 24, mimic.home.z);
-  audio.roar();
-  state.shake = Math.max(state.shake, 0.3);
-  setTrapOasisClosed(0.02);
-  $('mimic-card').classList.remove('hidden');
-  showToast('<strong>The oasis closes shut.</strong> Something huge is under the pool.', 4.5);
-  showLocation('Trap Oasis');
-  spawnParticles(mimic.home.clone().add(new THREE.Vector3(0, 1, 0)), 130, 0xe8c48a, 9, 1, -5, 1);
-  spawnParticles(mimic.home.clone().add(new THREE.Vector3(0, 2, 0)), 70, 0x5ee7ff, 7, 0.9, -7, 1);
-  state.shake = 0.85;
-  audio.roar();
-  audio.splash();
-  if (state.questStage <= 2) setQuest(3);
-  updateHud();
-  return true;
-}
-
-function interact() {
-  const target = nearestInteract();
-  if (!target) return;
-  if (target.id === 'camp') {
-    if (player.water > player.waterCapacity * 0.35) {
-      const delivered = Math.round(player.water);
-      player.water = 0;
-      player.stones = Math.max(player.stones, 18);
-      player.firePots = Math.max(player.firePots, 3);
-      healPlayer(40);
-      audio.splash();
-      audio.quest();
-      if (state.questStage === 1) {
-        setQuest(2);
-        showToast(`<strong>Water delivered.</strong> The camp needs one more run, from Mirage Oasis.`, 5);
-        gainXp(55, 'First delivery');
-      } else if (state.questStage === 5) {
-        state.questComplete = true;
-        setQuest(6);
-        $('complete-reward').textContent = state.bossRewardClaimed ? 'Boss reward: Wormheart Sigil. The camp names you Dune Warden.' : 'The camp is safe for another season.';
-        $('complete-stats').textContent = `Score ${state.score} · Monsters defeated ${state.kills} · Level ${player.level} · Relics ${player.relics.length}`;
-        $('complete-screen').classList.remove('hidden');
-        state.mode = 'complete';
-        $('crosshair').classList.add('hidden');
-        gainXp(90, 'Final delivery');
-      } else {
-        showToast(`Delivered ${delivered}% water. Supplies restored.`, 3.5);
-        gainXp(25, 'Water delivered');
-      }
-    } else {
-      healPlayer(48);
-      player.stones = Math.max(player.stones, 16);
-      player.firePots = Math.max(player.firePots, 3);
-      showToast('You rest, patch the sail, and resupply the catapult.', 3.5);
-      audio.quest();
-    }
-  }
-  if (target.id === 'keeper') {
-    state.npcTalks++;
-    healPlayer(35);
-    player.stones = Math.max(player.stones, 16);
-    player.firePots = Math.max(player.firePots, 3);
-    const lines = [
-      'Keeper Sef: Sun Oasis is safe. Follow the gold marker, brake at the pool, then fetch.',
-      'Keeper Sef: Relics change your build. Check the quest log with Q after every cave or side mission.',
-      'Keeper Sef: One oasis in three is a trap. If the pool closes, keep moving and shoot straight.',
-      'Keeper Sef: Level choices are real build choices. Sail for speed, board for survival, weapon for boss damage.',
-    ];
-    showToast(`<strong>${lines[Math.min(state.npcTalks - 1, lines.length - 1)]}</strong> Healed and resupplied.`, 5.5);
-    audio.quest();
-    if (state.npcTalks === 1) gainXp(20, 'Met Keeper Sef');
-  }
-  const oasis = OASES.find((entry) => entry.id === target.id);
-  if (oasis) {
-    if (player.speed > 8) { showToast('Too fast. Hold S to brake, then press E at the water edge.', 3); return; }
-    if (oasis.trap && !mimic?.dead) { triggerMimic(); return; }
-    player.water = player.waterCapacity;
-    healPlayer(oasis.id === 'sunOasis' ? 32 : 24);
-    spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 1, 0)), 60, 0x5ee7ff, 4.5, 0.85, -6, 1);
-    audio.splash();
-    if (oasis.id === 'sunOasis' && state.questStage === 0) setQuest(1);
-    if (oasis.trap && state.questStage === 4) setQuest(5);
-    showToast(oasis.trap ? '<strong>Clean water secured.</strong> Bring it home.' : `<strong>Water skins full at ${oasis.place.name}.</strong>`, 4);
-  }
-  if (target.id.startsWith('cave:')) {
-    const cave = caves.find((c) => `cave:${c.id}` === target.id);
-    if (cave) {
-      cave.visited = true;
-      spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 1.4, 0)), 46, 0xc9a7ff, 4.5, 0.8, -3);
-      audio.quest();
-      if (!cave.rewarded) {
-        cave.rewarded = true;
-        cave.relicMesh.visible = false;
-        player.firePots += 2;
-        healPlayer(24);
-        if (cave.id === 'whisper') {
-          grantRelic('whisper-relic', 'Whisper Relic', 'Weapon damage +15%.', () => { player.damageMul += 0.15; });
-          completeMiniMission(miniMissions.caveRelic, 'Whisper Relic gained.', 55);
-        } else if (cave.id === 'salt') {
-          grantRelic('saltglass-charm', 'Saltglass Charm', 'Water capacity +25.', () => { player.waterCapacity += 25; });
-          showToast(`<strong>${cave.place.name} explored.</strong> Saltglass Charm gained.`, 4.5);
-          gainXp(35, cave.place.name);
-        } else {
-          grantRelic('hollow-pearl', 'Hollow Pearl', 'Max health +20.', () => { player.maxHp += 20; healPlayer(20); });
-          showToast(`<strong>${cave.place.name} explored.</strong> Hollow Pearl gained.`, 4.5);
-          gainXp(35, cave.place.name);
-        }
-      } else {
-        healPlayer(10);
-        showToast(`The ${cave.place.name} is quiet now. You rest in the shade.`, 3);
-      }
-    }
-  }
-  if (target.id === 'traveler') {
-    if (!miniMissions.traveler.complete) {
-      player.stones += 8;
-      healPlayer(20);
-      grantRelic('route-map', 'Route Map', 'Handling +6%.', () => { player.handlingMul += 0.06; });
-      completeMiniMission(miniMissions.traveler, 'Route Map gained.', 45);
-    } else {
-      showToast('The traveler says: monsters guard zones. Run far enough and they go home.', 4);
-    }
-  }
-  updateHud();
-}
-
 const hudCache = {};
 function setHudText(id, value) {
   if (hudCache[id] !== value) { hudCache[id] = value; $(id).textContent = value; }
@@ -2005,32 +1131,31 @@ function setHudText(id, value) {
 function setHudWidth(id, value) {
   if (hudCache[id] !== value) { hudCache[id] = value; $(id).style.width = value; }
 }
+function formatTime(seconds) {
+  if (!Number.isFinite(seconds)) return '--:--.-';
+  const m = Math.floor(seconds / 60);
+  const s = seconds - m * 60;
+  return `${m}:${s.toFixed(1).padStart(4, '0')}`;
+}
+function ordinal(n) {
+  return n === 1 ? '1st' : n === 2 ? '2nd' : n === 3 ? '3rd' : `${n}th`;
+}
 function updateHud() {
-  setHudWidth('health-fill', `${clamp(player.hp / player.maxHp * 100, 0, 100)}%`);
-  setHudText('health-text', `${Math.ceil(player.hp)} / ${player.maxHp}`);
-  setHudWidth('water-fill', `${clamp(player.water / player.waterCapacity * 100, 0, 100)}%`);
-  setHudText('water-text', `${Math.round(player.water)} / ${player.waterCapacity}`);
-  setHudWidth('xp-fill', `${clamp(player.xp / player.xpNext * 100, 0, 100)}%`);
-  setHudText('player-level', `Level ${player.level} · XP ${player.xp}/${player.xpNext}`);
-  const stats = getStats();
-  setHudText('stat-sail', stats.sailSpeed);
-  setHudText('stat-handling', `${stats.handling}%`);
-  setHudText('stat-weapon', stats.weaponDamage);
-  setHudText('stat-water-cap', stats.waterCapacity);
-  setHudText('score', state.score);
-  setHudText('stone-count', player.stones);
-  setHudText('fire-count', player.firePots);
-  const quest = questInfo();
-  setHudText('quest-title', quest.title);
-  setHudText('quest-text', quest.text);
-  const questDistance = quest.target ? Math.round(Math.hypot(quest.target.x - player.pos.x, quest.target.z - player.pos.z)) : null;
-  setHudText('quest-progress', `${quest.progress || ''}${questDistance !== null ? ` · ${questDistance} m` : ''} · ${miniMissionSummary()}`);
-  renderQuestLog();
-  if (mimic && mimic.revealed && !mimic.dead && mimic.state !== 'calm') {
-    $('mimic-card').classList.remove('hidden');
-    setHudWidth('mimic-fill', `${clamp(mimic.hp / mimic.maxHp * 100, 0, 100)}%`);
-  } else {
-    $('mimic-card').classList.add('hidden');
+  setHudText('race-lap', `Lap ${Math.min(race.lap, RACE_LAPS)} / ${RACE_LAPS}`);
+  setHudText('race-time', formatTime(race.raceTime));
+  setHudText('race-best', race.bestLap ? formatTime(race.bestLap) : '--:--.-');
+  setHudText('race-position', `${ordinal(race.position)} / ${racers.length + 1}`);
+  const gate = TRACK_GATES[race.gateIndex];
+  const dist = Math.round(Math.hypot(gate.x - player.pos.x, gate.z - player.pos.z));
+  setHudText('race-next-gate', `${gate.name} · ${dist} m`);
+  setHudText('race-gate-count', `Gate ${race.gateIndex + 1} / ${TRACK_GATES.length}`);
+  const rows = [{ name: 'You', progress: playerProgress(), isPlayer: true, finished: race.finished }];
+  for (const r of racers) rows.push({ name: r.name, progress: racerProgress(r), isPlayer: false, finished: r.finished });
+  rows.sort((a, b) => b.progress - a.progress);
+  const sig = rows.map((row) => `${row.name}:${row.progress.toFixed(1)}:${row.finished ? 1 : 0}`).join('|');
+  if (sig !== race.standingsSig) {
+    race.standingsSig = sig;
+    $('standings').innerHTML = rows.map((row, i) => `<div class="standing-row${row.isPlayer ? ' you' : ''}"><span>${i + 1}. ${row.name}</span><span>${row.finished ? 'FINISHED' : `Lap ${Math.min(row.progress / TRACK_GATES.length + 1, RACE_LAPS) | 0}`}</span></div>`).join('');
   }
 }
 const compassMarks = [];
@@ -2052,12 +1177,11 @@ function buildCompass() {
 function updateCompass() {
   const forward = new THREE.Vector3(Math.sin(cameraYaw), 0, Math.cos(cameraYaw));
   const headingDeg = Math.atan2(forward.x, -forward.z) * 180 / Math.PI;
-  const quest = questInfo();
+  const gate = TRACK_GATES[race.gateIndex];
   for (const mark of compassMarks) {
     let bearing = mark.bearing;
     if (mark.objective) {
-      if (!quest.target) { mark.el.style.display = 'none'; continue; }
-      bearing = Math.atan2(quest.target.x - player.pos.x, -(quest.target.z - player.pos.z)) * 180 / Math.PI;
+      bearing = Math.atan2(gate.x - player.pos.x, -(gate.z - player.pos.z)) * 180 / Math.PI;
     }
     const offset = ((bearing - headingDeg + 540) % 360) - 180;
     if (Math.abs(offset) > 68) { mark.el.style.display = 'none'; continue; }
@@ -2081,47 +1205,38 @@ function drawMinimap() {
   ctx.strokeStyle = 'rgba(255,240,200,0.35)';
   for (const r of [55, 110, 165]) { ctx.beginPath(); ctx.arc(center, center, r * scale, 0, Math.PI * 2); ctx.stroke(); }
   const toMap = (x, z) => [center + x * scale, center + z * scale];
+  // The circuit, so the route reads at a glance.
+  ctx.strokeStyle = '#ffd166';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  TRACK_GATES.forEach((gate, i) => {
+    const [x, y] = toMap(gate.x, gate.z);
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  });
+  ctx.closePath();
+  ctx.stroke();
+  for (let i = 0; i < TRACK_GATES.length; i++) {
+    const gate = TRACK_GATES[i];
+    const [x, y] = toMap(gate.x, gate.z);
+    const isNext = i === race.gateIndex;
+    const pulse = isNext ? 6 + Math.sin(state.time * 5) * 2 : 3.5;
+    ctx.fillStyle = i === 0 ? '#ffffff' : isNext ? '#ffd166' : '#8ee8ff';
+    ctx.beginPath(); ctx.arc(x, y, pulse, 0, Math.PI * 2); ctx.fill();
+  }
   for (const place of Object.values(PLACES)) {
     const [x, y] = toMap(place.x, place.z);
     ctx.fillStyle = place.color;
-    ctx.strokeStyle = 'rgba(70,38,8,0.75)';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath(); ctx.arc(x, y, place.name.includes('Oasis') ? 6 : 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.arc(x, y, 2.5, 0, Math.PI * 2); ctx.fill();
   }
   for (const tornado of tornadoes) {
     const [x, y] = toMap(tornado.pos.x, tornado.pos.z);
     ctx.strokeStyle = '#fff3cf'; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.arc(x, y, 6, state.time * 4, state.time * 4 + 4.4); ctx.stroke();
+    ctx.beginPath(); ctx.arc(x, y, 5, state.time * 4, state.time * 4 + 4.4); ctx.stroke();
   }
-  for (const monster of allMonsters()) {
-    if (monster.dead || monster.state === 'dormant' || monster.state === 'hidden') continue;
-    const [x, y] = toMap(monster.pos.x, monster.pos.z);
-    ctx.fillStyle = monster.type === 'mimic' ? '#ff416c' : '#e8453c';
-    ctx.beginPath(); ctx.arc(x, y, monster.type === 'mimic' ? 7 : 4, 0, Math.PI * 2); ctx.fill();
-  }
-  for (const shard of miniMissions.shards.markers) {
-    if (shard.taken) continue;
-    const [x, y] = toMap(shard.x, shard.z);
-    ctx.fillStyle = '#ffd166';
-    ctx.beginPath(); ctx.arc(x, y, 3.5, 0, Math.PI * 2); ctx.fill();
-  }
-  for (const shard of miniMissions.glassShards.markers) {
-    if (shard.taken) continue;
-    const [x, y] = toMap(shard.x, shard.z);
-    ctx.fillStyle = '#8ee8ff';
-    ctx.beginPath(); ctx.arc(x, y, 3.5, 0, Math.PI * 2); ctx.fill();
-  }
-  for (const cave of caves) {
-    const [x, y] = toMap(cave.x, cave.z);
-    ctx.fillStyle = cave.rewarded ? '#8d7357' : '#c9a7ff';
+  for (const r of racers) {
+    const [x, y] = toMap(r.pos.x, r.pos.z);
+    ctx.fillStyle = r.colorCss;
     ctx.beginPath(); ctx.arc(x, y, 4, 0, Math.PI * 2); ctx.fill();
-  }
-  const quest = questInfo();
-  if (quest.target) {
-    const [x, y] = toMap(quest.target.x, quest.target.z);
-    const pulse = 8 + Math.sin(state.time * 5) * 2.5;
-    ctx.strokeStyle = '#ffd166'; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.arc(x, y, pulse, 0, Math.PI * 2); ctx.stroke();
   }
   const [px, py] = toMap(player.pos.x, player.pos.z);
   ctx.save();
@@ -2136,39 +1251,18 @@ function drawMinimap() {
   ctx.textAlign = 'center';
   ctx.fillText('N', center, 18);
 }
-function updateEnemyBars() {
-  for (const monster of allMonsters()) {
-    if (!monster.bar) continue;
-    const active = !monster.dead && monster.state !== 'dormant' && monster.state !== 'hidden';
-    const dist = monster.pos.distanceTo(player.pos);
-    if (!active || dist > 58) { monster.bar.style.display = 'none'; continue; }
-    const projected = monster.pos.clone().add(new THREE.Vector3(0, monster.type === 'mimic' ? 20.5 : monster.type === 'raptor' || monster.type === 'buzzard' ? 1.4 : 3.1, 0)).project(camera);
-    if (projected.z > 1 || projected.x < -1.05 || projected.x > 1.05 || projected.y < -1.05 || projected.y > 1.05) {
-      monster.bar.style.display = 'none'; continue;
-    }
-    monster.bar.style.display = 'block';
-    const view = viewportSize();
-    monster.bar.style.left = `${(projected.x * 0.5 + 0.5) * view.width}px`;
-    monster.bar.style.top = `${(-projected.y * 0.5 + 0.5) * view.height}px`;
-    monster.barFill.style.width = `${clamp(monster.hp / monster.maxHp * 100, 0, 100)}%`;
-  }
-}
-
 let sprayAccumulator = 0;
 function updatePlayer(dt) {
-  player.reload = Math.max(0, player.reload - dt);
-  if (heldFire !== null) fireCatapult(heldFire === 'pot');
-  else if (keys.has('Space')) fireCatapult(false);
   player.dashCd = Math.max(0, player.dashCd - dt);
   player.dashT = Math.max(0, player.dashT - dt);
-  player.invulnT = Math.max(0, player.invulnT - dt);
-  player.hurtT = Math.max(0, player.hurtT - dt);
+  player.slowT = Math.max(0, player.slowT - dt);
   player.crashCd = Math.max(0, player.crashCd - dt);
-  player.fireAnim = Math.max(0, player.fireAnim - dt);
 
-  const steerInput = (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0) + (keys.has('KeyD') || keys.has('ArrowRight') ? -1 : 0);
-  const throttleInput = keys.has('KeyW') || keys.has('ArrowUp');
-  const brakeInput = keys.has('KeyS') || keys.has('ArrowDown');
+  let steerInput = (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0) + (keys.has('KeyD') || keys.has('ArrowRight') ? -1 : 0);
+  let throttleInput = keys.has('KeyW') || keys.has('ArrowUp');
+  let brakeInput = keys.has('KeyS') || keys.has('ArrowDown');
+  // Countdown locks the boat: no throttle, no steering, brake held.
+  if (race.phase === 'countdown') { steerInput = 0; throttleInput = false; brakeInput = true; }
   player.steer = lerp(player.steer, steerInput, 1 - Math.pow(0.000001, dt));
   const turnRate = (player.airborne ? 0.62 : 0.92 + clamp(Math.abs(player.speed) / 18, 0, 1) * 0.72) * player.handlingMul;
   player.heading += player.steer * turnRate * dt * (player.speed < -0.5 ? -1 : 1);
@@ -2183,7 +1277,7 @@ function updatePlayer(dt) {
     // Clear desktop sailing model: hold W to reach sail speed, release to coast,
     // hold S to brake. Wind and slope only nudge the result, they do not take over.
     const cruiseSpeed = Math.max(0, windAlignment) * (3.5 + state.gust * 2.5) * player.sailMul;
-    const targetSpeed = brakeInput ? (player.speed > 0.6 ? 0 : -3.2) : throttleInput ? 24 * player.sailMul : cruiseSpeed;
+    const targetSpeed = race.phase === 'countdown' ? 0 : brakeInput ? (player.speed > 0.6 ? 0 : -3.2) : throttleInput ? (24 + (player.inGustZone ? 6 : 0)) * player.sailMul : cruiseSpeed;
     const response = brakeInput ? 3.4 : throttleInput ? 1.55 : 0.55;
     accel += clamp((targetSpeed - player.speed) * response, brakeInput ? -19 : -7, throttleInput ? 11.5 : 5);
     accel += clamp(-slope * 6.5, -3.6, 3.6);
@@ -2218,12 +1312,26 @@ function updatePlayer(dt) {
         player.pos.x = collider.x + dx / dist * minDist;
         player.pos.z = collider.z + dz / dist * minDist;
         if (Math.abs(player.speed) > 9 && player.crashCd <= 0) {
-          damagePlayer(clamp(Math.abs(player.speed) * 0.48, 5, 15), new THREE.Vector3(collider.x, player.pos.y, collider.z), 0.25);
+          slowPlayer(0.62, new THREE.Vector3(collider.x, player.pos.y, collider.z), 0.25);
           showToast(`You clipped a ${collider.label}.`, 2.2);
           player.crashCd = 1;
         }
-        player.speed *= 0.58;
-        player.heading += (dx * forward.z - dz * forward.x > 0 ? -0.08 : 0.08);
+        // Slide around the obstacle instead of pinning against it: deflect
+        // the heading toward the surface tangent so the boat glances off,
+        // with a speed cost that scales with how head-on the hit was.
+        // (The old per-frame speed crush pinned the boat at ~0.7 m/s
+        // against any rock it drove straight into.)
+        const nx = dx / dist;
+        const nz = dz / dist;
+        const headOn = -(forward.x * nx + forward.z * nz);
+        if (headOn > 0) {
+          const tx = -nz;
+          const tz = nx;
+          const sign = tx * forward.x + tz * forward.z >= 0 ? 1 : -1;
+          const tangentHeading = Math.atan2(tx * sign, tz * sign);
+          player.heading = angleLerp(player.heading, tangentHeading, clamp(headOn, 0, 1) * 0.5);
+          player.speed *= 1 - 0.45 * clamp(headOn, 0, 1);
+        }
         spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 0.5, 0)), 24, 0xe8c48a, 4.5, 0.6, -5);
       }
     }
@@ -2253,11 +1361,10 @@ function updatePlayer(dt) {
       player.airborne = false;
       spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 0.25, 0)), clamp(impact * 3, 18, 58), 0xe8c48a, clamp(impact * 0.55, 3, 8), 0.75, -5, 0.55);
       state.shake = Math.max(state.shake, clamp(impact * 0.018, 0.08, 0.34));
-      if (impact > 15) damagePlayer((impact - 15) * 0.8, null, 0);
+      if (impact > 15) slowPlayer(0.8);
       if (impact > 11) player.speed *= 0.82;
       else if (player.airTime > 0.55) {
-        state.score += 35;
-        showToast('<strong>Clean landing</strong> +35', 1.7);
+        showToast('<strong>Clean landing.</strong> Speed kept.', 1.7);
       }
       player.vy = 0;
       player.airTime = 0;
@@ -2278,7 +1385,7 @@ function updatePlayer(dt) {
   player.root.rotation.y = player.heading;
   const terrainPitch = player.airborne ? clamp(-player.vy * 0.018, -0.28, 0.34) : clamp(Math.atan(slope) * 0.72, -0.42, 0.42);
   player.tilt.rotation.z = lerp(player.tilt.rotation.z, -player.steer * clamp(Math.abs(player.speed) / 18, 0.25, 1) * 0.52, 1 - Math.pow(0.0005, dt));
-  player.tilt.rotation.x = lerp(player.tilt.rotation.x, terrainPitch + (player.hurtT > 0 ? Math.sin(state.time * 42) * 0.05 : 0), 1 - Math.pow(0.001, dt));
+  player.tilt.rotation.x = lerp(player.tilt.rotation.x, terrainPitch, 1 - Math.pow(0.001, dt));
   player.sail.rotation.y = Math.sin(state.time * (3.2 + state.gust * 3)) * (0.045 + state.gust * 0.05);
   player.sail.scale.x = 1 + Math.sin(state.time * 5.1) * 0.025;
   player.scarf.rotation.x = 0.55 + Math.sin(state.time * 6.2) * 0.16 + clamp(player.speed * 0.012, 0, 0.3);
@@ -2291,14 +1398,6 @@ function updatePlayer(dt) {
   player.armR.rotation.z = -0.28 + player.steer * 0.3;
   player.legL.rotation.x = -0.28 + player.steer * 0.16;
   player.legR.rotation.x = 0.34 - player.steer * 0.16;
-
-  updateAim();
-  updateAimMarker();
-  const aimLocal = Math.atan2(aimPoint.x - player.pos.x, aimPoint.z - player.pos.z) - player.heading;
-  player.catapult.rotation.y = angleLerp(player.catapult.rotation.y, aimLocal, 1 - Math.pow(0.0001, dt));
-  const armTarget = player.fireAnim > 0 ? -0.72 + (0.32 - player.fireAnim) * 4.2 : 0.72;
-  player.catapultArm.rotation.x = lerp(player.catapultArm.rotation.x, armTarget, 1 - Math.pow(0.000001, dt));
-  player.loadedStone.visible = player.reload <= 0.08 && player.stones > 0;
 
   // FIRST-PERSON CAMERA. The sail is hidden while playing: in first
   // person it filled the screen and blocked the view. The thin mast, boom,
@@ -2352,38 +1451,21 @@ function updatePlayer(dt) {
   const windNames = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
   const windDeg = (Math.atan2(Math.sin(state.windAngle), -Math.cos(state.windAngle)) * 180 / Math.PI + 360) % 360;
   $('wind-label').textContent = `Wind ${windNames[Math.round(windDeg / 45) % 8]} · ${state.gust > 0.62 ? 'gusting' : state.gust > 0.32 ? 'steady' : 'soft'}`;
-  $('air-label').textContent = player.airborne ? `Airborne ${player.airTime.toFixed(1)}s` : player.dashCd <= 0 ? 'Gust dash ready' : 'On the sand';
-
-  const interactTarget = nearestInteract();
-  if (interactTarget) {
-    $('interact-prompt').classList.remove('hidden');
-    $('interact-text').textContent = interactTarget.label;
-  } else $('interact-prompt').classList.add('hidden');
+  $('air-label').textContent = player.airborne ? `Airborne ${player.airTime.toFixed(1)}s` : player.dashCd <= 0 ? 'Boost ready' : 'Boost recharging';
 
   for (const place of Object.values(PLACES)) {
     if (!state.discovered.has(place.name) && Math.hypot(player.pos.x - place.x, player.pos.z - place.z) < place.r + 5) {
       state.discovered.add(place.name);
       showLocation(place.name);
-      if (place.name === 'Mirage Oasis' && mimic?.state === 'dormant') showToast('The water is perfectly still. About one oasis in three is a trap.', 4);
     }
   }
 }
 
 function updateBurrowers(dt) {
   for (const enemy of burrowers) {
-    enemy.flashT = Math.max(0, enemy.flashT - dt);
-    enemy.stunT = Math.max(0, enemy.stunT - dt);
     enemy.attackCd = Math.max(0, enemy.attackCd - dt);
     const dist = enemy.pos.distanceTo(player.pos);
     const homeDist = Math.hypot(enemy.pos.x - enemy.home.x, enemy.pos.z - enemy.home.z);
-    enemy.group.scale.setScalar(enemy.flashT > 0 ? 1.12 : 1);
-    if (enemy.dead) {
-      enemy.deathT += dt;
-      enemy.group.rotation.z = Math.min(Math.PI / 2, enemy.deathT * 2.4);
-      enemy.pos.y -= dt * 0.55;
-      if (enemy.deathT > 2.4) enemy.group.visible = false;
-      continue;
-    }
     if (enemy.state === 'dormant') {
       enemy.mound.scale.y = 1 + Math.sin(state.time * 2.4 + enemy.home.x) * 0.08;
       // Only close approach wakes a sand maw. No remote/random aggro.
@@ -2423,7 +1505,6 @@ function updateBurrowers(dt) {
         if (enemy.pos.y < groundY(enemy.pos.x, enemy.pos.z) - 2.55) {
           enemy.state = 'dormant';
           enemy.group.visible = false;
-          enemy.hp = Math.min(enemy.maxHp, enemy.hp + 30);
           enemy.pos.copy(enemy.home); enemy.pos.y -= 2.6;
           enemy.mound.visible = true;
         }
@@ -2433,7 +1514,7 @@ function updateBurrowers(dt) {
     const target = player.pos.clone().add(new THREE.Vector3(Math.sin(player.heading), 0, Math.cos(player.heading)).multiplyScalar(clamp(player.speed * 0.28, 0, 6)));
     const desiredHeading = Math.atan2(target.x - enemy.pos.x, target.z - enemy.pos.z);
     enemy.heading = angleLerp(enemy.heading, desiredHeading, 1 - Math.pow(0.01, dt));
-    const speed = enemy.speed * (enemy.stunT > 0 ? 0.28 : 1);
+    const speed = enemy.speed;
     if (enemy.state === 'leap') {
       enemy.leapT += dt;
       enemy.vy -= 24 * dt;
@@ -2445,7 +1526,7 @@ function updateBurrowers(dt) {
         enemy.state = 'chase';
         enemy.attackCd = 1.6;
         spawnParticles(enemy.pos.clone().add(new THREE.Vector3(0, 0.4, 0)), 30, 0xe8c48a, 5, 0.65, -5);
-        if (dist < 3.4) damagePlayer(enemy.damage, enemy.pos, 1.0);
+        if (dist < 3.4) slowPlayer(0.55, enemy.pos, 1.0);
       }
     } else {
       enemy.pos.x += Math.sin(enemy.heading) * speed * dt;
@@ -2458,7 +1539,7 @@ function updateBurrowers(dt) {
         audio.roar();
       } else if (dist < 3.0 && enemy.attackCd <= 0) {
         enemy.attackCd = 1.7;
-        damagePlayer(enemy.damage, enemy.pos, 0.85);
+        slowPlayer(0.55, enemy.pos, 0.85);
       }
     }
     enemy.group.rotation.y = enemy.heading;
@@ -2467,44 +1548,26 @@ function updateBurrowers(dt) {
 }
 
 function updateBirds(dt) {
-  for (const bird of [...raptors, ...buzzards]) {
-    bird.flashT = Math.max(0, bird.flashT - dt);
-    bird.stunT = Math.max(0, bird.stunT - dt);
+  for (const bird of buzzards) {
     bird.attackCd = Math.max(0, bird.attackCd - dt);
-    if (bird.dead) {
-      bird.deathT += dt;
-      bird.pos.y -= dt * 7;
-      bird.group.rotation.z += dt * 4;
-      if (bird.pos.y < groundY(bird.pos.x, bird.pos.z) + 0.5 || bird.deathT > 3) bird.group.visible = false;
-      continue;
-    }
     bird.stateT += dt;
     const playerHomeDist = Math.hypot(player.pos.x - bird.home.x, player.pos.z - bird.home.z);
     const playerDist = bird.pos.distanceTo(player.pos);
-    const flapSpeed = bird.type === 'buzzard' ? 5.2 : 9;
-    const flap = Math.sin(state.time * (bird.state === 'dive' ? 3 : flapSpeed) + bird.home.x) * (bird.state === 'dive' ? 0.1 : bird.type === 'buzzard' ? 0.34 : 0.62);
+    const flap = Math.sin(state.time * (bird.state === 'dive' ? 3 : 5.2) + bird.home.x) * (bird.state === 'dive' ? 0.1 : 0.34);
     bird.wings.forEach(({ wing, side }) => { wing.rotation.z = side * flap; });
-    bird.group.scale.setScalar(bird.flashT > 0 ? 1.12 : 1);
-    if (bird.stunT > 0) {
-      bird.pos.y -= dt * 3.0;
-      bird.group.rotation.z = Math.sin(state.time * 9) * 0.32;
-      continue;
-    }
     bird.group.rotation.z = 0;
 
     if (bird.state === 'roost') {
-      bird.angle += dt * (bird.type === 'buzzard' ? 0.42 : 0.58);
-      const radius = bird.type === 'buzzard' ? 15 : 18;
+      bird.angle += dt * 0.42;
+      const radius = 15;
       const target = new THREE.Vector3(bird.home.x + Math.cos(bird.angle) * radius, bird.home.y + Math.sin(state.time * 0.9 + bird.home.z) * 1.4, bird.home.z + Math.sin(bird.angle) * radius);
       bird.pos.lerp(target, 1 - Math.pow(0.01, dt));
       bird.group.rotation.y = Math.atan2(-Math.sin(bird.angle), Math.cos(bird.angle)) + Math.PI / 2;
       bird.group.rotation.x = 0;
-      bird.hp = Math.min(bird.maxHp, bird.hp + dt * 2.5);
-      if (state.mode === 'playing' && playerHomeDist < bird.aggroRadius && playerDist < bird.aggroRadius + 16) {
+      if (state.mode === 'playing' && race.phase === 'racing' && playerHomeDist < bird.aggroRadius && playerDist < bird.aggroRadius + 16) {
         bird.state = 'circle';
         bird.stateT = 0;
-        bird.center.copy(player.pos);
-        showToast(bird.type === 'buzzard' ? '<strong>Buzzards circle overhead.</strong> Leave their zone to calm them.' : '<strong>A shadow crosses the sail.</strong> Dune raptor incoming.', 3);
+        showToast('<strong>Buzzards circle overhead.</strong> Leave their zone to calm them.', 3);
         audio.roar();
       }
       continue;
@@ -2531,13 +1594,13 @@ function updateBirds(dt) {
 
     if (bird.state === 'circle') {
       bird.center.lerp(player.pos, 1 - Math.pow(0.08, dt));
-      bird.angle += dt * (bird.type === 'buzzard' ? 0.58 : 0.72);
-      const radius = bird.type === 'buzzard' ? 20 : 24;
-      const target = new THREE.Vector3(bird.center.x + Math.cos(bird.angle) * radius, player.pos.y + (bird.type === 'buzzard' ? 15 : 17), bird.center.z + Math.sin(bird.angle) * radius);
+      bird.angle += dt * 0.58;
+      const radius = 20;
+      const target = new THREE.Vector3(bird.center.x + Math.cos(bird.angle) * radius, player.pos.y + 15, bird.center.z + Math.sin(bird.angle) * radius);
       bird.pos.lerp(target, 1 - Math.pow(0.001, dt));
       bird.group.rotation.y = Math.atan2(-Math.sin(bird.angle), Math.cos(bird.angle)) + Math.PI / 2;
       bird.group.rotation.x = 0;
-      if (bird.stateT > (bird.type === 'buzzard' ? 2.8 : 3.4) && bird.attackCd <= 0) {
+      if (bird.stateT > 2.8 && bird.attackCd <= 0) {
         bird.state = 'dive';
         bird.stateT = 0;
         bird.diveTarget = player.pos.clone().add(new THREE.Vector3(Math.sin(player.heading), 0, Math.cos(player.heading)).multiplyScalar(player.speed * 0.45));
@@ -2547,14 +1610,14 @@ function updateBirds(dt) {
       const target = bird.diveTarget.clone().add(new THREE.Vector3(0, 1.25, 0));
       const dir = target.clone().sub(bird.pos);
       const dist = dir.length();
-      bird.pos.addScaledVector(dir.normalize(), dt * (bird.type === 'buzzard' ? 26 : 31));
+      bird.pos.addScaledVector(dir.normalize(), dt * 26);
       bird.group.rotation.y = Math.atan2(dir.x, dir.z);
       bird.group.rotation.x = 0.48;
       if (dist < 2.2 || bird.stateT > 1.65) {
-        if (bird.pos.distanceTo(player.pos.clone().add(new THREE.Vector3(0, 1.2, 0))) < 3.1) damagePlayer(bird.damage, bird.pos, 0.65);
+        if (bird.pos.distanceTo(player.pos.clone().add(new THREE.Vector3(0, 1.2, 0))) < 3.1) slowPlayer(0.6, bird.pos, 0.65);
         bird.state = 'climb';
         bird.stateT = 0;
-        bird.attackCd = bird.type === 'buzzard' ? 3.4 : 2.8;
+        bird.attackCd = 3.4;
       }
     } else if (bird.state === 'climb') {
       bird.group.rotation.x = -0.32;
@@ -2569,129 +1632,6 @@ function updateBirds(dt) {
     }
   }
 }
-function updateRaptors(dt) { updateBirds(dt); }
-
-function updateMimic(dt) {
-  if (!mimic) return;
-  mimic.flashT = Math.max(0, mimic.flashT - dt);
-  mimic.stunT = Math.max(0, mimic.stunT - dt);
-  mimic.attackCd = Math.max(0, mimic.attackCd - dt);
-  mimic.lungeT = Math.max(0, mimic.lungeT - dt);
-  if (mimic.dead) {
-    mimic.deathT += dt;
-    mimic.pos.y -= dt * 2.2;
-    mimic.group.rotation.z = Math.sin(mimic.deathT * 2) * 0.06;
-    if (mimic.deathT > 3.2) mimic.group.visible = false;
-    return;
-  }
-  if (mimic.state === 'dormant') return;
-  mimic.stateT += dt;
-  const ground = groundY(mimic.pos.x, mimic.pos.z);
-  if (mimic.state === 'closing') {
-    const amount = smoothstep(0, 0.9, mimic.stateT);
-    setTrapOasisClosed(amount);
-    state.shake = Math.max(state.shake, 0.28 + amount * 0.45);
-    if (Math.random() < dt * 30) spawnParticles(mimic.home.clone().add(new THREE.Vector3(rand(-6, 6), 1, rand(-6, 6))), 9, 0xe8c48a, 6, 0.75, -5);
-    if (mimic.stateT >= 0.9) {
-      mimic.state = 'erupting';
-      mimic.stateT = 0;
-      mimic.group.visible = true;
-      mimic.heading = Math.atan2(player.pos.x - mimic.home.x, player.pos.z - mimic.home.z);
-      // Eruption is the set piece: roar, shake, and a sand burst, not just a toast.
-      audio.roar();
-      state.shake = Math.max(state.shake, 0.55);
-      spawnParticles(mimic.home.clone().add(new THREE.Vector3(0, 2, 0)), 160, 0xe8c48a, 11, 1.1, -5, 1.4);
-      spawnParticles(mimic.home.clone().add(new THREE.Vector3(0, 3, 0)), 60, 0x5ee7ff, 8, 1, -7, 1.4);
-      showToast('<strong>Giant sandworm.</strong> Sail. Dodge. Shoot it straight.', 5);
-      showLocation('Giant Sandworm');
-      audio.roar();
-    }
-  } else if (mimic.state === 'erupting') {
-    const amount = smoothstep(0, 1.45, mimic.stateT);
-    mimic.pos.y = lerp(mimic.home.y - 24, ground + 0.12, amount);
-    state.shake = Math.max(state.shake, 0.55);
-    if (Math.random() < dt * 42) spawnParticles(mimic.pos.clone().add(new THREE.Vector3(rand(-6, 6), 2, rand(-6, 6))), 12, 0xe8c48a, 8, 0.9, -5);
-    if (mimic.stateT >= 1.45) mimic.state = 'chase';
-  } else if (mimic.state === 'return') {
-    const desired = Math.atan2(mimic.home.x - mimic.pos.x, mimic.home.z - mimic.pos.z);
-    mimic.heading = angleLerp(mimic.heading, desired, 1 - Math.pow(0.025, dt));
-    mimic.pos.x += Math.sin(mimic.heading) * mimic.speed * 0.82 * dt;
-    mimic.pos.z += Math.cos(mimic.heading) * mimic.speed * 0.82 * dt;
-    mimic.pos.y = groundY(mimic.pos.x, mimic.pos.z) + 0.12;
-    if (Math.hypot(mimic.pos.x - mimic.home.x, mimic.pos.z - mimic.home.z) < 3) {
-      mimic.state = 'calm';
-      mimic.stateT = 0;
-      mimic.hp = Math.min(mimic.maxHp, mimic.hp + 60);
-      mimic.group.visible = false;
-      resetTrapOasis();
-      showToast('<strong>The sandworm sinks back under Mirage Oasis.</strong>', 3);
-    }
-  } else if (mimic.state === 'calm') {
-    mimic.pos.set(mimic.home.x, mimic.home.y - 24, mimic.home.z);
-    mimic.group.visible = false;
-    mimic.hp = Math.min(mimic.maxHp, mimic.hp + dt * 3);
-  } else if (mimic.state === 'chase') {
-    const dist = mimic.pos.distanceTo(player.pos);
-    const homeDist = Math.hypot(mimic.pos.x - mimic.home.x, mimic.pos.z - mimic.home.z);
-    if (dist > mimic.leashRadius || homeDist > 62) {
-      mimic.state = 'return';
-      mimic.stateT = 0;
-      showToast('<strong>You escaped the sandworm zone.</strong> It is returning to Mirage Oasis.', 3.4);
-    }
-    const target = player.pos.clone().add(new THREE.Vector3(Math.sin(player.heading), 0, Math.cos(player.heading)).multiplyScalar(clamp(player.speed * 0.28, 0, 6)));
-    const desired = Math.atan2(target.x - mimic.pos.x, target.z - mimic.pos.z);
-    mimic.heading = angleLerp(mimic.heading, desired, 1 - Math.pow(0.025, dt));
-    let speed = mimic.speed * (mimic.stunT > 0 ? 0.32 : 1);
-    if (mimic.lungeT > 0) speed *= 1.72;
-    mimic.pos.x += Math.sin(mimic.heading) * speed * dt;
-    mimic.pos.z += Math.cos(mimic.heading) * speed * dt;
-    mimic.pos.y = groundY(mimic.pos.x, mimic.pos.z) + 0.12 + Math.abs(Math.sin(state.time * 4.6)) * 0.45;
-    if (dist > 13 && dist < 24 && mimic.attackCd <= 0 && Math.random() < dt * 0.65) {
-      mimic.lungeT = 0.72;
-      mimic.attackCd = 2.7;
-      audio.roar();
-      // Lunge telegraph beyond the toast: shake plus eyes flashing red.
-      state.shake = Math.max(state.shake, 0.28);
-      mimic.eyes.forEach(({ eye }) => eye.material.emissive.setHex(0xdd1122));
-      showToast('<strong>The sandworm lunges.</strong> Dash sideways.', 2.2);
-    }
-    if (dist < 9.5 && mimic.attackCd <= 0.4) {
-      mimic.attackCd = 1.65;
-      damagePlayer(mimic.damage, mimic.pos, 2.4);
-      spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 1, 0)), 55, 0xe8c48a, 7, 0.8, -5);
-    }
-    if (Math.random() < dt * 24) {
-      const back = mimic.pos.clone().add(new THREE.Vector3(rand(-6, 6), 0.5, rand(-6, 6)));
-      spawnParticles(back, 7, 0xe8c48a, 5, 0.7, -4);
-    }
-  }
-  mimic.group.rotation.y = mimic.heading;
-  mimic.group.scale.setScalar(mimic.flashT > 0 ? 1.025 : 1);
-  // Eyes cool back down once the lunge ends.
-  if (mimic.lungeT <= 0) mimic.eyes.forEach(({ eye }) => eye.material.emissive.setHex(0x000000));
-  // Ground tremor while the worm is close: the fight should feel huge even
-  // when the head is off-screen.
-  if (mimic.state === 'chase' && mimic.pos.distanceTo(player.pos) < 16) state.shake = Math.max(state.shake, 0.1);
-  const chomp = 0.5 + Math.sin(state.time * (mimic.lungeT > 0 ? 13 : 6.5)) * 0.5;
-  mimic.mouth.scale.setScalar(0.92 + chomp * 0.16);
-  mimic.tongue.position.z = 7.85 + chomp * 0.55;
-  mimic.teeth.forEach((tooth, i) => {
-    const a = (i / mimic.teeth.length) * Math.PI * 2;
-    const radius = 2.78 + chomp * 0.28;
-    tooth.position.x = Math.cos(a) * radius;
-    tooth.position.y = 16.35 + Math.sin(a) * radius;
-  });
-  mimic.segments.forEach((seg, i) => {
-    seg.position.x = Math.sin(state.time * 3.4 - i * 0.75) * 0.22;
-  });
-  mimic.eyes.forEach(({ pupil, side }) => {
-    const local = player.pos.clone().sub(mimic.pos);
-    pupil.position.x = side * 2.65 + clamp(local.x * 0.012, -0.22, 0.22);
-    pupil.position.y = 19.2 + clamp((player.pos.y - mimic.pos.y) * 0.01, -0.16, 0.22);
-  });
-  updateHud();
-}
-
 function updateTornadoes(dt) {
   for (const tornado of tornadoes) {
     tornado.throwCd = Math.max(0, tornado.throwCd - dt);
@@ -2725,12 +1665,7 @@ function updateTornadoes(dt) {
         player.vy = 13.5;
         player.speed = Math.max(player.speed, 24);
         player.heading += rand(-0.55, 0.55);
-        state.score += 60;
-        miniMissions.tornadoRides.found++;
-        if (!miniMissions.tornadoRides.complete && miniMissions.tornadoRides.found >= miniMissions.tornadoRides.needed) {
-          grantRelic('storm-sail', 'Storm Sail', 'Sail speed +8%.', () => { player.sailMul += 0.08; });
-          completeMiniMission(miniMissions.tornadoRides, 'Storm Sail gained.', 45);
-        } else showToast('<strong>Tornado shortcut.</strong> +60', 2.4);
+        showToast('<strong>Tornado shortcut.</strong> Thrown clear across the dunes.', 2.4);
         audio.roar();
         spawnParticles(player.pos.clone(), 70, 0xffe2a8, 8, 0.9, 1.5, 1.2);
       }
@@ -2752,51 +1687,24 @@ function updateCacti(dt) {
     }, 320);
   }
 }
-function updatePickups(dt) {
-  for (const pickup of pickups) {
-    if (pickup.taken) {
-      pickup.respawn -= dt;
-      if (pickup.respawn <= 0) { pickup.taken = false; pickup.group.visible = true; }
-      continue;
-    }
-    pickup.marker.rotation.y += dt * 2.4;
-    pickup.marker.position.y = 1.75 + Math.sin(state.time * 2.6 + pickup.phase) * 0.16;
-    const dist = Math.hypot(player.pos.x - pickup.x, player.pos.z - pickup.z);
-    if (dist < 2.9 && player.pos.y < groundY(pickup.x, pickup.z) + 3.2) {
-      pickup.taken = true;
-      pickup.respawn = 26;
-      pickup.group.visible = false;
-      if (pickup.type === 'stones') {
-        player.stones += 10;
-        showToast('<strong>+10 stones</strong>', 2);
-      } else {
-        player.firePots += 2;
-        showToast('<strong>+2 fire pots</strong>', 2);
-      }
-      spawnParticles(pickup.group.position.clone().add(new THREE.Vector3(0, 1, 0)), 28, 0xffd166, 3.6, 0.6, -3);
-      audio.pickup?.();
-      audio.tone(740, 0.16, 'sine', 0.12, 320);
-      updateHud();
-    }
-  }
-}
-function updateEncounters(dt) {
-  // Encounters are territorial now: nothing spawns onto the player from far away.
-  state.encounterTimer -= dt;
-  state.raptorTimer -= dt;
-}
+// Boost: the old gust dash, now the race boost. FIRE is a boost button,
+// Shift is the desktop boost. 2.15 s recharge, short burst of speed.
 function gustDash() {
-  if (state.mode !== 'playing' || player.dashCd > 0) return;
-  player.dashCd = 2.15 * player.dashCdMul;
+  if (state.mode !== 'playing' || race.phase !== 'racing' || player.dashCd > 0) return;
+  player.dashCd = 2.15;
   player.dashT = 0.42;
-  player.invulnT = Math.max(player.invulnT, 0.48);
   player.speed = Math.max(player.speed + 9 * player.sailMul, 17 * player.sailMul);
   spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 0.7, 0)), 42, 0xffe2a8, 6, 0.65, -2, 0.55);
   audio.noise(0.32, 0.16, 720);
-  showToast('<strong>Gust dash</strong>', 1.15);
+  showToast('<strong>Boost!</strong>', 1.15);
 }
-function startGame() {
+function startGame(options = {}) {
   audio.init();
+  resetRace();
+  race.phase = 'countdown';
+  // Online start: the host picks a start time and every client counts
+  // down to it, so all racers launch together. Solo: 3.2 s from now.
+  race.countdownT = options.startAt ? Math.max(0.6, (options.startAt - Date.now()) / 1000) : 3.2;
   state.mode = 'playing';
   state.startedAt = performance.now();
   // First-person reset: eyes forward, slight downward pitch so the board
@@ -2816,9 +1724,10 @@ function startGame() {
   try { renderer.domElement.requestPointerLock?.()?.catch?.(() => {}); } catch { /* fallback drag look */ }
   $('start-screen').classList.add('hidden');
   $('pause-screen').classList.add('hidden');
+  $('finish-screen').classList.add('hidden');
   $('hud').classList.remove('hidden');
-  $('crosshair').classList.remove('hidden');
-  showToast('<strong>Click to lock the mouse.</strong> Hold mouse or Space to fire, move mouse to look. Hold W to sail, A/D steer, S brake.', 5);
+  $('countdown').classList.remove('hidden');
+  showToast('<strong>Click to lock the mouse.</strong> Hold W to sail, A/D steer, S brake, Shift boost. Follow the gold gates.', 5);
   showLocation('Wanderer Camp');
   state.discovered.add('Wanderer Camp');
   updateHud();
@@ -2827,43 +1736,25 @@ function pauseGame() {
   if (state.mode !== 'playing') return;
   state.mode = 'paused';
   $('pause-screen').classList.remove('hidden');
-  $('crosshair').classList.add('hidden');
 }
 function resumeGame() {
   if (state.mode !== 'paused') return;
   audio.init();
   state.mode = 'playing';
   $('pause-screen').classList.add('hidden');
-  $('crosshair').classList.remove('hidden');
 }
 function restartGame() {
+  // In an online room a reload would kill the room: the host just starts
+  // the next race for everyone, guests wait for the host. Solo: reload
+  // with autostart, as before.
+  if (multiplayer?.connected) {
+    if (multiplayer.isHost) multiplayer.startRace(currentTrack.id);
+    else showToast('Waiting for the host to start the next race.', 3);
+    return;
+  }
   sessionStorage.setItem('dune-wanderer-autostart', '1');
   location.reload();
 }
-function chooseUpgrade(choice) {
-  const before = getStats();
-  if (choice === 'sail') {
-    player.upgrades.sail++;
-    player.sailMul += 0.14;
-    player.handlingMul += 0.06;
-    showToast(`<strong>Broader Sail ${player.upgrades.sail}:</strong> sail ${before.sailSpeed} to ${getStats().sailSpeed}, handling ${before.handling}% to ${getStats().handling}%.`, 4);
-  } else if (choice === 'hull') {
-    player.upgrades.board++;
-    player.maxHp += 30;
-    player.handlingMul += 0.08;
-    player.waterCapacity += 20;
-    healPlayer(55);
-    showToast(`<strong>Ironwood Board ${player.upgrades.board}:</strong> health ${before.maxHp} to ${player.maxHp}, water cap ${before.waterCapacity} to ${player.waterCapacity}.`, 4);
-  } else {
-    player.upgrades.weapon++;
-    player.damageMul += 0.3;
-    showToast(`<strong>Heavy Counterweight ${player.upgrades.weapon}:</strong> stone damage ${before.weaponDamage} to ${getStats().weaponDamage}.`, 4);
-  }
-  $('level-screen').classList.add('hidden');
-  state.mode = 'playing';
-  updateHud();
-}
-
 window.addEventListener('keydown', (event) => {
   if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.code)) event.preventDefault();
   if (event.repeat) return;
@@ -2872,17 +1763,9 @@ window.addEventListener('keydown', (event) => {
     if (state.mode === 'playing') pauseGame();
     else if (state.mode === 'paused') resumeGame();
   }
-  if (state.mode === 'levelup') {
-    if (event.code === 'Digit1') chooseUpgrade('sail');
-    if (event.code === 'Digit2') chooseUpgrade('hull');
-    if (event.code === 'Digit3') chooseUpgrade('catapult');
-    return;
-  }
+  if (event.code === 'KeyR' && (state.mode === 'finished' || state.mode === 'paused')) restartGame();
   if (state.mode !== 'playing') return;
-  if (event.code === 'Space') fireCatapult(false);
   if (event.code === 'ShiftLeft' || event.code === 'ShiftRight') gustDash();
-  if (event.code === 'KeyE') interact();
-  if (event.code === 'KeyQ') toggleQuestLog();
   if (event.code === 'KeyM') {
     state.muted = !state.muted;
     if (audio.master) audio.master.gain.value = state.muted ? 0 : 0.4;
@@ -2890,16 +1773,13 @@ window.addEventListener('keydown', (event) => {
   }
 });
 window.addEventListener('keyup', (event) => keys.delete(event.code));
-window.addEventListener('blur', () => { keys.clear(); heldFire = null; });
+window.addEventListener('blur', () => { keys.clear(); });
 window.addEventListener('mousemove', (event) => {
   // First-person mouse look. Pointer lock gives raw movement deltas; without
-  // it, dragging while firing looks around. The crosshair stays centred.
+  // it, dragging while holding the mouse looks around.
   if (document.pointerLockElement === renderer.domElement) {
     fpLookYaw = clamp(fpLookYaw - (event.movementX || 0) * 0.0023, -1.35, 1.35);
     fpPitch = clamp(fpPitch - (event.movementY || 0) * 0.0023, -0.85, 1.25);
-  } else if (heldFire !== null) {
-    fpLookYaw = clamp(fpLookYaw - (event.movementX || 0) * 0.003, -1.35, 1.35);
-    fpPitch = clamp(fpPitch - (event.movementY || 0) * 0.003, -0.85, 1.25);
   }
 });
 window.addEventListener('mousedown', (event) => {
@@ -2908,26 +1788,12 @@ window.addEventListener('mousedown', (event) => {
   if (document.pointerLockElement !== renderer.domElement) {
     try { renderer.domElement.requestPointerLock?.()?.catch?.(() => {}); } catch { /* fallback drag look */ }
   }
-  if (event.button === 0) { heldFire = 'stone'; fireCatapult(false); }
-  if (event.button === 2) { heldFire = 'pot'; fireCatapult(true); }
-});
-window.addEventListener('mouseup', (event) => {
-  if ((event.button === 0 && heldFire === 'stone') || (event.button === 2 && heldFire === 'pot')) heldFire = null;
 });
 window.addEventListener('contextmenu', (event) => event.preventDefault());
-$('start-button').addEventListener('click', startGame);
+$('start-button').addEventListener('click', () => startGame());
 $('resume-button').addEventListener('click', resumeGame);
 $('restart-button').addEventListener('click', restartGame);
-$('complete-restart-button').addEventListener('click', restartGame);
-$('respawn-button').addEventListener('click', respawn);
-$('continue-button').addEventListener('click', () => {
-  $('complete-screen').classList.add('hidden');
-  state.mode = 'playing';
-  $('crosshair').classList.remove('hidden');
-});
-document.querySelectorAll('.choice').forEach((button) => {
-  button.addEventListener('click', () => chooseUpgrade(button.dataset.choice));
-});
+$('finish-restart-button').addEventListener('click', restartGame);
 function resizeRenderer() {
   const view = viewportSize();
   camera.aspect = view.width / view.height;
@@ -2941,21 +1807,17 @@ window.addEventListener('orientationchange', () => setTimeout(resizeRenderer, 80
 window.visualViewport?.addEventListener('resize', resizeRenderer);
 
 function updateObjectiveMarker() {
-  const quest = questInfo();
-  if (!quest.target || state.mode === 'start') {
+  const gate = TRACK_GATES[race.gateIndex];
+  if (state.mode === 'start' || race.phase === 'finished') {
     objectiveMarker.visible = false;
     return;
   }
   objectiveMarker.visible = true;
-  const tx = quest.target.x;
-  const tz = quest.target.z;
-  objectiveMarker.position.set(tx, groundY(tx, tz) + 7.2 + Math.sin(state.time * 2.4) * 0.45, tz);
+  objectiveMarker.position.set(gate.x, groundY(gate.x, gate.z) + 7.2 + Math.sin(state.time * 2.4) * 0.45, gate.z);
   objectiveMarker.rotation.y = state.time * 1.8;
 }
 let minimapTimer = 0;
-let playTime = 0;
-let campHintShown = false;
-let brakeHintShown = false;
+let mpTimer = 0;
 const clock = new THREE.Clock();
 function animate() {
   requestAnimationFrame(animate);
@@ -2987,43 +1849,38 @@ function animate() {
     updateTornadoes(dt);
     updateParticles(dt);
   } else if (state.mode === 'playing') {
-    playTime += dt;
-    // First-minute staged prompts: the start screen alone was not enough.
-    if (!campHintShown && playTime > 14 && Math.abs(player.speed) < 3 && Math.hypot(player.pos.x - PLACES.camp.x, player.pos.z - PLACES.camp.z) < 16) {
-      campHintShown = true;
-      showToast('<strong>Still at camp?</strong> Hold W to catch the wind, then follow the gold marker to Sun Oasis.', 5);
-    }
-    if (!brakeHintShown && state.questStage === 0 && Math.abs(player.speed) > 12 && Math.hypot(player.pos.x - PLACES.sunOasis.x, player.pos.z - PLACES.sunOasis.z) < 42) {
-      brakeHintShown = true;
-      showToast('<strong>Water ahead.</strong> Hold S to brake, then press E at the water edge.', 5);
-    }
     updatePlayer(dt);
     updateProjectiles(dt);
     updateBurrowers(dt);
-    updateRaptors(dt);
-    updateMimic(dt);
+    updateBirds(dt);
     updateTornadoes(dt);
     updateCacti(dt);
-    updatePickups(dt);
-    updateMiniMissions(dt);
-    updateEncounters(dt);
+    updateRace(dt);
+    updateRacers(dt);
+    updateGustZones();
+    updateObstacles(dt);
     updateParticles(dt);
     updateObjectiveMarker();
     updateCompass();
+    mpTimer -= dt;
+    if (mpTimer <= 0) {
+      mpTimer = 0.1;
+      if (multiplayer?.connected) multiplayer.sendState();
+    }
     minimapTimer -= dt;
     if (minimapTimer <= 0) {
       minimapTimer = 0.12;
       drawMinimap();
-      updateEnemyBars();
     }
   } else {
     updateParticles(dt);
     updateObjectiveMarker();
-    if (state.mode === 'dead') {
+    if (state.mode === 'finished') {
+      // Gentle orbit around the board behind the finish screen.
       player.sail.visible = true;
-      player.tilt.rotation.z = lerp(player.tilt.rotation.z, 1.25, 1 - Math.pow(0.01, dt));
-      camera.position.lerp(player.pos.clone().add(new THREE.Vector3(8, 6, 10)), 1 - Math.pow(0.01, dt));
-      camera.lookAt(player.pos.x, player.pos.y + 1.4, player.pos.z);
+      const a = state.time * 0.1;
+      camera.position.lerp(player.pos.clone().add(new THREE.Vector3(Math.sin(a) * 14, 6.5, Math.cos(a) * 14)), 1 - Math.pow(0.01, dt));
+      camera.lookAt(player.pos.x, player.pos.y + 2, player.pos.z);
     }
   }
   sun.position.set(player.pos.x + 72, player.pos.y + 105, player.pos.z + 38);
@@ -3044,6 +1901,762 @@ function pruneSmallShadows() {
   });
 }
 
+
+// ================================================================ RACE
+// Full sand-sail desert racing: 3 dune tracks with different layouts,
+// obstacle courses, laps, AI rivals, boost, tailwind zones, and
+// racing-only hazards. No quests, no XP, no health: hazards cost
+// speed, never a life.
+const TRACKS = [
+  {
+    id: 'oasis-loop', name: 'Oasis Loop', difficulty: 'Easy', laps: 3,
+    gateRadius: 12, aiScale: 0.92, obstacleDensity: 0.45,
+    blurb: 'Wide gates around Sun and Mirage Oasis. Learn the ropes, hit the ramps.',
+    gates: [
+      { name: 'Start / Finish', x: 0, z: 72 },
+      { name: 'Bone Field', x: -38, z: 38 },
+      { name: 'Sun Oasis', x: -58, z: -18 },
+      { name: 'Broken Crown Ruins', x: 4, z: -8 },
+      { name: 'Mirage Oasis', x: 58, z: -42 },
+      { name: 'Old Watchtower', x: 48, z: 34 },
+    ],
+    gustZones: [
+      { x: -58, z: -18, r: 16, name: 'Sun Oasis tailwind' },
+      { x: 58, z: -42, r: 16, name: 'Mirage Oasis tailwind' },
+    ],
+  },
+  {
+    id: 'cave-crown', name: 'Cave and Crown', difficulty: 'Technical', laps: 3,
+    gateRadius: 9, aiScale: 1.0, obstacleDensity: 0.8,
+    blurb: 'Tight cave gates, rock slaloms and narrow runs past the ruins.',
+    gates: [
+      { name: 'Start / Finish', x: 0, z: 72 },
+      { name: 'Old Watchtower', x: 48, z: 34 },
+      { name: 'Mirage Oasis', x: 58, z: -42 },
+      { name: 'Salt Cave', x: 138, z: -108 },
+      { name: 'Hollow Cave', x: 16, z: -164 },
+      { name: 'Whisper Cave', x: -118, z: -102 },
+      { name: 'Palm Oasis', x: -132, z: -38 },
+      { name: 'Sun Oasis', x: -58, z: -18 },
+      { name: 'Broken Crown Ruins', x: 4, z: -8 },
+      { name: 'Bone Field', x: -38, z: 38 },
+    ],
+    gustZones: [
+      { x: 16, z: -164, r: 15, name: 'Hollow Cave tailwind' },
+      { x: -132, z: -38, r: 15, name: 'Palm Oasis tailwind' },
+    ],
+  },
+  {
+    id: 'storm-grand-prix', name: 'Storm Grand Prix', difficulty: 'Hard', laps: 3,
+    gateRadius: 7.5, aiScale: 1.06, obstacleDensity: 1.15,
+    blurb: 'The full desert: 14 tight gates, tornado crossings, dense obstacle courses.',
+    gates: [
+      { name: 'Start / Finish', x: 0, z: 72 },
+      { name: 'Bone Field', x: -38, z: 38 },
+      { name: 'Sun Oasis', x: -58, z: -18 },
+      { name: 'Palm Oasis', x: -132, z: -38 },
+      { name: 'Glass Dunes', x: -142, z: 66 },
+      { name: 'Traveler Camp', x: -104, z: 122 },
+      { name: 'South Flats', x: 10, z: 150 },
+      { name: 'Ember Outpost', x: 132, z: 96 },
+      { name: 'Old Watchtower', x: 48, z: 34 },
+      { name: 'Mirage Oasis', x: 58, z: -42 },
+      { name: 'Salt Cave', x: 138, z: -108 },
+      { name: 'Hollow Cave', x: 16, z: -164 },
+      { name: 'Whisper Cave', x: -118, z: -102 },
+      { name: 'Broken Crown Ruins', x: 4, z: -8 },
+    ],
+    gustZones: [
+      { x: -58, z: -18, r: 15, name: 'Sun Oasis tailwind' },
+      { x: -142, z: 66, r: 16, name: 'Glass Dunes tailwind' },
+      { x: 16, z: -164, r: 15, name: 'Hollow Cave tailwind' },
+    ],
+  },
+];
+let currentTrack = TRACKS[0];
+let TRACK_GATES = currentTrack.gates;
+let RACE_LAPS = currentTrack.laps;
+let GATE_RADIUS = currentTrack.gateRadius;
+let GUST_ZONES = currentTrack.gustZones;
+let trackObstacles = [];
+let trackGroup = null;
+const race = {
+  phase: 'lobby', // lobby | countdown | racing | finished
+  countdownT: 0,
+  raceTime: 0,
+  lap: 1,
+  gateIndex: 1, // next gate; gate 0 (Start/Finish) ends each lap
+  lapStart: 0,
+  lapTimes: [],
+  bestLap: null,
+  position: 1,
+  wrongWay: false,
+  wrongWayT: 0,
+  finished: false,
+  finishTime: null,
+  results: [],
+  standingsSig: '',
+};
+const RIVAL_DEFS = [
+  { name: 'Amber', sail: 0xff8c42, robe: 0xb84a39, css: '#ff8c42', baseSpeed: 20.5 },
+  { name: 'Teal', sail: 0x35c4e8, robe: 0x15917b, css: '#35c4e8', baseSpeed: 19.6 },
+  { name: 'Violet', sail: 0xc9a7ff, robe: 0x6d4c9f, css: '#c9a7ff', baseSpeed: 19.0 },
+  { name: 'Rose', sail: 0xff6b9a, robe: 0x8e3b4f, css: '#ff6b9a', baseSpeed: 18.4 },
+];
+const racers = [];
+let multiplayer = null;
+let gustZoneActive = null;
+
+// Racing has no health: hazards cost speed, never a life.
+function slowPlayer(factor, sourcePos = null, knock = 0) {
+  if (state.mode !== 'playing' || race.phase !== 'racing' || player.slowT > 0) return;
+  player.slowT = 0.9;
+  player.speed *= factor;
+  state.shake = Math.max(state.shake, 0.3);
+  $('damage-flash').style.opacity = '1';
+  setTimeout(() => { $('damage-flash').style.opacity = '0'; }, 120);
+  spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 1.2, 0)), 14, 0xff5d5d, 3.4, 0.5, -4);
+  if (sourcePos && knock) {
+    const dir = player.pos.clone().sub(sourcePos).setY(0).normalize();
+    player.pos.addScaledVector(dir, knock);
+  }
+  audio.hurt();
+}
+
+function makeRacerMesh(sailColor, robeColor) {
+  const group = new THREE.Group();
+  const board = mesh(new THREE.BoxGeometry(1.35, 0.16, 4.3), new THREE.MeshStandardMaterial({ color: 0x8a542f, roughness: 0.72 }), 0, 0.35, 0, group);
+  board.castShadow = false;
+  const mast = cylinder(0.05, 0.07, 4.4, materials.darkWood, 0, 2.5, 0.5, group, 8);
+  mast.castShadow = false;
+  const sailGeo = new THREE.BufferGeometry();
+  sailGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([
+    0, 4.6, 0.45, 0, 1.0, 0.45, -2.4, 1.05, -0.15,
+    0, 4.6, 0.45, -2.4, 1.05, -0.15, -1.2, 2.95, 0.15,
+  ]), 3));
+  sailGeo.computeVertexNormals();
+  const sail = mesh(sailGeo, new THREE.MeshStandardMaterial({ color: sailColor, side: THREE.DoubleSide, roughness: 0.85 }), 0, 0, 0, group);
+  sail.castShadow = false;
+  const rider = mesh(new THREE.CapsuleGeometry(0.3, 0.7, 4, 10), new THREE.MeshStandardMaterial({ color: robeColor, roughness: 0.88 }), -0.25, 1.15, -0.45, group);
+  rider.castShadow = false;
+  sphere(0.28, new THREE.MeshStandardMaterial({ color: 0x9a6544, roughness: 0.72 }), -0.25, 1.95, -0.45, group, 12, 9).castShadow = false;
+  return group;
+}
+
+function disposeGroup(group) {
+  group.traverse((obj) => { obj.geometry?.dispose?.(); if (obj.material?.map) obj.material.map.dispose(); });
+  scene.remove(group);
+}
+
+// Obstacle course for the current track, laid out along each gate leg:
+// alternating rock/cactus slalom, launch ramps, boost pads and narrow
+// post pairs. Deterministic per track so every racer sees the same
+// course. Hazards slow or push, never kill.
+function buildTrackObstacles() {
+  trackObstacles = [];
+  const density = currentTrack.obstacleDensity;
+  TRACK_GATES.forEach((gate, i) => {
+    const next = TRACK_GATES[(i + 1) % TRACK_GATES.length];
+    const dx = next.x - gate.x, dz = next.z - gate.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const ux = dx / len, uz = dz / len;
+    const px = -uz, pz = ux;
+    const heading = Math.atan2(dx, dz);
+    const at = (frac, lateral) => ({
+      x: gate.x + dx * frac + px * lateral,
+      z: gate.z + dz * frac + pz * lateral,
+    });
+    // Slalom: alternating rocks and spike cacti just off the racing line.
+    const slalomCount = Math.max(2, Math.round(len / 34 * density));
+    for (let k = 0; k < slalomCount; k++) {
+      const frac = 0.22 + (0.56 * (k + 0.5)) / slalomCount;
+      const lateral = (k % 2 === 0 ? 1 : -1) * (3.4 + (i % 3));
+      const pos = at(frac, lateral);
+      trackObstacles.push({ type: k % 2 === 0 ? 'rock' : 'cactus', x: pos.x, z: pos.z, r: 1.5, heading, cd: 0 });
+    }
+    // One launch ramp per leg on longer legs, aimed down the track.
+    if (len > 55) {
+      const pos = at(0.52, 0);
+      trackObstacles.push({ type: 'ramp', x: pos.x, z: pos.z, r: 3.2, heading, cd: 0 });
+    }
+    // Boost pad near the gate exit rewards a clean line.
+    const boost = at(0.14, (i % 2 === 0 ? -2.2 : 2.2));
+    trackObstacles.push({ type: 'boost', x: boost.x, z: boost.z, r: 3.4, heading, cd: 0 });
+    // Narrow post pair on technical/hard tracks: thread the needle.
+    if (density >= 0.8) {
+      const pos = at(0.78, 0);
+      for (const side of [-1, 1]) {
+        trackObstacles.push({ type: 'post', x: pos.x + px * side * 3.1, z: pos.z + pz * side * 3.1, r: 0.85, heading, cd: 0 });
+      }
+    }
+  });
+  return trackObstacles;
+}
+
+function createRaceTrack() {
+  if (trackGroup) disposeGroup(trackGroup);
+  trackGroup = new THREE.Group();
+  scene.add(trackGroup);
+  const poleGeo = new THREE.CylinderGeometry(0.09, 0.11, 6.5, 8);
+  const poleMat = new THREE.MeshStandardMaterial({ color: 0x4a2d1b, roughness: 0.9 });
+  const poles = new THREE.InstancedMesh(poleGeo, poleMat, TRACK_GATES.length * 2);
+  const flagGeo = new THREE.PlaneGeometry(1.7, 1.05);
+  const flagMat = new THREE.MeshStandardMaterial({ color: 0xffd166, side: THREE.DoubleSide, roughness: 0.85, emissive: 0x7a3c00, emissiveIntensity: 0.25 });
+  const flags = new THREE.InstancedMesh(flagGeo, flagMat, TRACK_GATES.length);
+  const ringGeo = new THREE.TorusGeometry(GATE_RADIUS, 0.18, 8, 40);
+  ringGeo.rotateX(Math.PI / 2);
+  const ringMat = new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.55, depthWrite: false });
+  const rings = new THREE.InstancedMesh(ringGeo, ringMat, TRACK_GATES.length);
+  const dummy = new THREE.Object3D();
+  TRACK_GATES.forEach((gate, i) => {
+    const next = TRACK_GATES[(i + 1) % TRACK_GATES.length];
+    const dx = next.x - gate.x, dz = next.z - gate.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const px = -dz / len, pz = dx / len;
+    const gy = groundY(gate.x, gate.z);
+    for (const side of [-1, 1]) {
+      dummy.position.set(gate.x + px * side * 5.2, gy + 3.25, gate.z + pz * side * 5.2);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.setScalar(1);
+      dummy.updateMatrix();
+      poles.setMatrixAt(i * 2 + (side === -1 ? 0 : 1), dummy.matrix);
+    }
+    dummy.position.set(gate.x + px * 6.05, gy + 5.9, gate.z + pz * 6.05);
+    dummy.rotation.set(0, Math.atan2(dx, dz), 0);
+    dummy.updateMatrix();
+    flags.setMatrixAt(i, dummy.matrix);
+    dummy.position.set(gate.x, gy + 0.3, gate.z);
+    dummy.rotation.set(0, 0, 0);
+    dummy.updateMatrix();
+    rings.setMatrixAt(i, dummy.matrix);
+  });
+  poles.castShadow = false; flags.castShadow = false; rings.castShadow = false;
+  trackGroup.add(poles); trackGroup.add(flags); trackGroup.add(rings);
+  // Checkered start/finish line at gate 0.
+  const canvas = document.createElement('canvas');
+  canvas.width = 128; canvas.height = 32;
+  const ctx = canvas.getContext('2d');
+  for (let y = 0; y < 4; y++) for (let x = 0; x < 16; x++) {
+    ctx.fillStyle = (x + y) % 2 ? '#111111' : '#ffffff';
+    ctx.fillRect(x * 8, y * 8, 8, 8);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  const lineGeo = new THREE.PlaneGeometry(11, 2.6);
+  lineGeo.rotateX(-Math.PI / 2);
+  const g0 = TRACK_GATES[0], g1 = TRACK_GATES[1];
+  const line = mesh(lineGeo, new THREE.MeshStandardMaterial({ map: tex, roughness: 0.9 }), g0.x, groundY(g0.x, g0.z) + 0.25, g0.z, trackGroup);
+  line.rotation.y = Math.atan2(g1.x - g0.x, g1.z - g0.z);
+  line.castShadow = false;
+  createObstacleMeshes(dummy);
+  createGustZones();
+}
+
+function createObstacleMeshes(dummy) {
+  buildTrackObstacles();
+  const byType = (type) => trackObstacles.filter((o) => o.type === type);
+  const addInstanced = (geo, mat, list, place) => {
+    if (!list.length) { geo.dispose(); return; }
+    const inst = new THREE.InstancedMesh(geo, mat, list.length);
+    list.forEach((o, i) => { place(o); dummy.updateMatrix(); inst.setMatrixAt(i, dummy.matrix); });
+    inst.castShadow = false; inst.receiveShadow = true;
+    trackGroup.add(inst);
+  };
+  addInstanced(new THREE.DodecahedronGeometry(1.25, 0),
+    new THREE.MeshStandardMaterial({ color: 0x9a6a44, roughness: 0.97, flatShading: true }),
+    byType('rock'), (o) => {
+      dummy.position.set(o.x, groundY(o.x, o.z) + 0.55, o.z);
+      dummy.rotation.set(0.4, o.heading, 0.2); dummy.scale.set(1.25, 0.95, 1.1);
+    });
+  const cactusGeo = new THREE.CapsuleGeometry(0.42, 2.0, 3, 7);
+  cactusGeo.translate(0, 1.35, 0);
+  addInstanced(cactusGeo, materials.cactus, byType('cactus'), (o) => {
+    dummy.position.set(o.x, groundY(o.x, o.z), o.z);
+    dummy.rotation.set(0, o.heading, 0); dummy.scale.setScalar(1.15);
+  });
+  // Launch ramp: a sand wedge with a bright lip, aimed down the track.
+  const rampGeo = new THREE.BoxGeometry(4.6, 0.5, 5.2);
+  addInstanced(rampGeo, new THREE.MeshStandardMaterial({ color: 0xe8a34c, roughness: 0.85, emissive: 0x6a3400, emissiveIntensity: 0.35 }),
+    byType('ramp'), (o) => {
+      dummy.position.set(o.x, groundY(o.x, o.z) + 0.85, o.z);
+      dummy.rotation.set(-0.34, o.heading, 0); dummy.scale.setScalar(1);
+    });
+  const boostGeo = new THREE.TorusGeometry(3.0, 0.22, 8, 36);
+  boostGeo.rotateX(Math.PI / 2);
+  addInstanced(boostGeo, new THREE.MeshBasicMaterial({ color: 0x35e0ff, transparent: true, opacity: 0.8, depthWrite: false }),
+    byType('boost'), (o) => {
+      dummy.position.set(o.x, groundY(o.x, o.z) + 0.35, o.z);
+      dummy.rotation.set(0, 0, 0); dummy.scale.setScalar(1);
+    });
+  addInstanced(new THREE.CylinderGeometry(0.32, 0.38, 3.6, 8),
+    new THREE.MeshStandardMaterial({ color: 0xff5d5d, roughness: 0.8, emissive: 0x5a0d0d, emissiveIntensity: 0.4 }),
+    byType('post'), (o) => {
+      dummy.position.set(o.x, groundY(o.x, o.z) + 1.8, o.z);
+      dummy.rotation.set(0, 0, 0); dummy.scale.setScalar(1);
+    });
+}
+
+function updateObstacles(dt) {
+  if (state.mode !== 'playing' || race.phase !== 'racing') return;
+  for (const o of trackObstacles) {
+    o.cd = Math.max(0, o.cd - dt);
+    if (o.cd > 0) continue;
+    const dist = Math.hypot(player.pos.x - o.x, player.pos.z - o.z);
+    if (dist > o.r) continue;
+    if (o.type === 'rock' || o.type === 'cactus' || o.type === 'post') {
+      if (player.airborne) continue;
+      o.cd = 1.2;
+      slowPlayer(o.type === 'post' ? 0.5 : 0.58, new THREE.Vector3(o.x, player.pos.y, o.z), 0.7);
+      showToast(o.type === 'cactus' ? '<strong>Spike cactus!</strong> Speed lost.' : '<strong>Clipped it!</strong> Speed lost.', 1.8);
+    } else if (o.type === 'ramp') {
+      if (player.airborne || player.speed < 8) continue;
+      o.cd = 2;
+      player.airborne = true;
+      player.airTime = 0;
+      player.vy = 8.5 + player.speed * 0.22;
+      player.speed = Math.min(player.speed + 3, 30);
+      spawnParticles(player.pos.clone(), 30, 0xffe2a8, 5, 0.7, -3);
+      showToast('<strong>Ramp launch!</strong> Land clean to keep your speed.', 1.8);
+      audio.noise(0.3, 0.14, 800);
+    } else if (o.type === 'boost') {
+      o.cd = 3;
+      player.dashT = Math.max(player.dashT, 0.5);
+      player.dashCd = 0;
+      player.speed = Math.min(player.speed + 8, 30);
+      spawnParticles(player.pos.clone().add(new THREE.Vector3(0, 0.7, 0)), 36, 0x8ee8ff, 6, 0.6, -2);
+      showToast('<strong>Boost pad!</strong>', 1.4);
+      audio.noise(0.28, 0.15, 1000);
+    }
+  }
+}
+
+function selectTrack(id, { reset = true } = {}) {
+  const track = TRACKS.find((t) => t.id === id) || TRACKS[0];
+  currentTrack = track;
+  TRACK_GATES = track.gates;
+  RACE_LAPS = track.laps;
+  GATE_RADIUS = track.gateRadius;
+  GUST_ZONES = track.gustZones;
+  try { sessionStorage.setItem('dune-wanderer-track', track.id); } catch { /* private mode */ }
+  createRaceTrack();
+  document.querySelectorAll('[data-track]').forEach((el) => {
+    el.classList.toggle('selected', el.dataset.track === track.id);
+    el.setAttribute('aria-pressed', el.dataset.track === track.id ? 'true' : 'false');
+  });
+  const note = $('track-note');
+  if (note) note.textContent = `${track.name} · ${track.difficulty} · ${track.gates.length} gates · ${track.laps} laps. ${track.blurb}`;
+  if (reset && racers.length && race.phase !== 'countdown' && race.phase !== 'racing') resetRace();
+  drawMinimap();
+  return track;
+}
+
+function createRacers() {
+  for (let i = 0; i < RIVAL_DEFS.length; i++) {
+    const def = RIVAL_DEFS[i];
+    const group = makeRacerMesh(def.sail, def.robe);
+    scene.add(group);
+    racers.push({
+      slot: i, kind: 'ai', name: def.name, colorCss: def.css,
+      group, pos: group.position, heading: 0, speed: 0,
+      gateIndex: 1, lap: 1, finished: false, finishTime: null,
+      baseSpeed: def.baseSpeed, wobble: rand(0, Math.PI * 2),
+      peerId: null, targetX: null, targetZ: null, targetHeading: 0, lastUpdate: 0,
+    });
+  }
+}
+
+function createGustZones() {
+  const mat = new THREE.MeshBasicMaterial({ color: 0x8ee8ff, transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthWrite: false });
+  for (const zone of GUST_ZONES) {
+    const ring = mesh(new THREE.TorusGeometry(zone.r, 0.35, 8, 48), mat, zone.x, groundY(zone.x, zone.z) + 0.35, zone.z, trackGroup || scene);
+    ring.rotation.x = Math.PI / 2;
+    ring.castShadow = false;
+  }
+}
+function updateGustZones() {
+  const zone = GUST_ZONES.find((z) => Math.hypot(player.pos.x - z.x, player.pos.z - z.z) < z.r);
+  player.inGustZone = !!zone;
+  if (zone && gustZoneActive !== zone) {
+    gustZoneActive = zone;
+    showToast(`<strong>Tailwind!</strong> ${zone.name} pushes you on.`, 2.2);
+    audio.noise(0.3, 0.12, 900);
+  }
+  if (!zone) gustZoneActive = null;
+}
+
+function resetRace() {
+  const g0 = TRACK_GATES[0], g1 = TRACK_GATES[1];
+  const startHeading = Math.atan2(g1.x - g0.x, g1.z - g0.z);
+  const back = new THREE.Vector3(-Math.sin(startHeading), 0, -Math.cos(startHeading));
+  const right = new THREE.Vector3(-Math.cos(startHeading), 0, Math.sin(startHeading));
+  player.pos.set(g0.x + back.x * 6, 0, g0.z + back.z * 6);
+  player.pos.y = groundY(player.pos.x, player.pos.z) + 0.12;
+  player.heading = startHeading;
+  player.speed = 0; player.vy = 0; player.airborne = false; player.airTime = 0; player.steer = 0;
+  player.dashCd = 0; player.dashT = 0; player.slowT = 0; player.crashCd = 0;
+  race.phase = 'lobby';
+  race.raceTime = 0; race.lap = 1; race.gateIndex = 1; race.lapStart = 0;
+  race.lapTimes = []; race.bestLap = null; race.position = 1;
+  race.wrongWay = false; race.wrongWayT = 0; race.finished = false; race.finishTime = null; race.results = [];
+  racers.forEach((r, i) => {
+    const row = Math.floor(i / 2), col = i % 2;
+    const lateral = col === 0 ? -3.2 : 3.2;
+    const behind = 6 + row * 6;
+    r.pos.set(g0.x + back.x * behind + right.x * lateral, 0, g0.z + back.z * behind + right.z * lateral);
+    r.pos.y = groundY(r.pos.x, r.pos.z) + 0.12;
+    r.heading = startHeading; r.speed = 0; r.gateIndex = 1; r.lap = 1;
+    r.finished = false; r.finishTime = null; r.targetX = null; r.targetZ = null; r.lastUpdate = 0;
+    r.group.visible = true;
+    r.group.position.copy(r.pos); r.group.rotation.y = r.heading;
+  });
+  $('countdown').classList.add('hidden');
+  $('wrong-way').classList.add('hidden');
+  $('finish-screen').classList.add('hidden');
+  updateHud();
+}
+
+function racerProgress(r) {
+  if (r.finished) return RACE_LAPS * TRACK_GATES.length + 1;
+  const gate = TRACK_GATES[r.gateIndex];
+  const prev = TRACK_GATES[(r.gateIndex + TRACK_GATES.length - 1) % TRACK_GATES.length];
+  const segLen = Math.max(1, Math.hypot(gate.x - prev.x, gate.z - prev.z));
+  const dist = Math.hypot(gate.x - r.pos.x, gate.z - r.pos.z);
+  const frac = clamp(1 - dist / segLen, 0, 1);
+  return (r.lap - 1) * TRACK_GATES.length + ((r.gateIndex - 1 + TRACK_GATES.length) % TRACK_GATES.length) + frac;
+}
+function playerProgress() {
+  if (race.finished) return RACE_LAPS * TRACK_GATES.length + 1;
+  const gate = TRACK_GATES[race.gateIndex];
+  const prev = TRACK_GATES[(race.gateIndex + TRACK_GATES.length - 1) % TRACK_GATES.length];
+  const segLen = Math.max(1, Math.hypot(gate.x - prev.x, gate.z - prev.z));
+  const dist = Math.hypot(gate.x - player.pos.x, gate.z - player.pos.z);
+  const frac = clamp(1 - dist / segLen, 0, 1);
+  return (race.lap - 1) * TRACK_GATES.length + ((race.gateIndex - 1 + TRACK_GATES.length) % TRACK_GATES.length) + frac;
+}
+function advanceRacerGate(r) {
+  // Gate sequence per lap is 1..13 then 0: crossing Start/Finish (gate 0)
+  // completes the lap, so the finish is at the checkered line.
+  const crossed = r.gateIndex;
+  r.gateIndex = (r.gateIndex + 1) % TRACK_GATES.length;
+  if (crossed === 0) {
+    r.lap++;
+    if (r.lap > RACE_LAPS && !r.finished) {
+      r.finished = true;
+      r.finishTime = race.raceTime;
+    }
+  }
+}
+
+function updateRacers(dt) {
+  for (const r of racers) {
+    if (r.kind === 'remote') {
+      // Smooth interpolation toward the last received state (10 Hz).
+      if (r.targetX !== null) {
+        const k = 1 - Math.pow(0.002, dt);
+        r.pos.x = lerp(r.pos.x, r.targetX, k);
+        r.pos.z = lerp(r.pos.z, r.targetZ, k);
+        r.heading = angleLerp(r.heading, r.targetHeading, 1 - Math.pow(0.01, dt));
+        r.pos.y = groundY(r.pos.x, r.pos.z) + 0.12;
+      }
+    } else if (race.phase === 'racing' && !r.finished) {
+      const gate = TRACK_GATES[r.gateIndex];
+      const dx = gate.x - r.pos.x, dz = gate.z - r.pos.z;
+      const dist = Math.hypot(dx, dz);
+      // Gentle rubber-banding: a rival more than a gate ahead eases off,
+      // one more than a gate behind pushes harder. Overtaking still matters.
+      const myProg = racerProgress(r);
+      const pProg = playerProgress();
+      let target = r.baseSpeed * currentTrack.aiScale;
+      if (myProg - pProg > 1.2) target *= 0.88;
+      else if (pProg - myProg > 1.2) target *= 1.12;
+      if (GUST_ZONES.some((z) => Math.hypot(r.pos.x - z.x, r.pos.z - z.z) < z.r)) target += 5;
+      r.speed = lerp(r.speed, target, 1 - Math.pow(0.05, dt));
+      const desired = Math.atan2(dx, dz) + Math.sin(state.time * 0.7 + r.wobble) * 0.05;
+      r.heading = angleLerp(r.heading, desired, 1 - Math.pow(0.02, dt));
+      r.pos.x += Math.sin(r.heading) * r.speed * dt;
+      r.pos.z += Math.cos(r.heading) * r.speed * dt;
+      r.pos.y = groundY(r.pos.x, r.pos.z) + 0.12;
+      if (dist < GATE_RADIUS) advanceRacerGate(r);
+      // Soft push apart from the player so rivals feel solid.
+      const pd = Math.hypot(player.pos.x - r.pos.x, player.pos.z - r.pos.z);
+      if (pd < 2.6 && pd > 0.01) {
+        const push = (2.6 - pd) * 0.5;
+        const nx = (player.pos.x - r.pos.x) / pd, nz = (player.pos.z - r.pos.z) / pd;
+        player.pos.x += nx * push; player.pos.z += nz * push;
+        r.pos.x -= nx * push; r.pos.z -= nz * push;
+      }
+    }
+    r.group.position.copy(r.pos);
+    r.group.rotation.y = r.heading;
+  }
+}
+
+function updateCountdownHud() {
+  const el = $('countdown');
+  const n = Math.ceil(race.countdownT);
+  el.textContent = n > 0 ? String(n) : 'GO!';
+}
+
+function updateRace(dt) {
+  if (race.phase === 'countdown') {
+    race.countdownT -= dt;
+    updateCountdownHud();
+    if (race.countdownT <= 0) {
+      race.phase = 'racing';
+      race.raceTime = 0;
+      race.lapStart = 0;
+      $('countdown').classList.add('hidden');
+      showToast('<strong>GO!</strong> Follow the gold gates.', 2);
+      audio.go();
+    }
+    return;
+  }
+  if (race.phase !== 'racing') return;
+  race.raceTime += dt;
+  const gate = TRACK_GATES[race.gateIndex];
+  const dist = Math.hypot(player.pos.x - gate.x, player.pos.z - gate.z);
+  if (dist < GATE_RADIUS) {
+    // Crossing Start/Finish (gate 0) completes the lap; the gate sequence
+    // per lap is 1..13 then 0, so the finish is at the checkered line.
+    const crossed = race.gateIndex;
+    race.gateIndex = (race.gateIndex + 1) % TRACK_GATES.length;
+    if (crossed === 0) {
+      const lapTime = race.raceTime - race.lapStart;
+      race.lapTimes.push(lapTime);
+      if (!race.bestLap || lapTime < race.bestLap) race.bestLap = lapTime;
+      race.lapStart = race.raceTime;
+      audio.gate();
+      if (race.lap >= RACE_LAPS) { finishRace(); return; }
+      race.lap++;
+      showToast(`<strong>Lap ${race.lap} of ${RACE_LAPS}.</strong> Last lap ${formatTime(lapTime)}.`, 3.5);
+    } else {
+      audio.gate();
+      showToast(`<strong>Gate ${race.gateIndex + 1} of ${TRACK_GATES.length}:</strong> ${TRACK_GATES[race.gateIndex].name}`, 2);
+    }
+  }
+  // Wrong way: heading away from the next gate while moving.
+  const toGateX = gate.x - player.pos.x, toGateZ = gate.z - player.pos.z;
+  const toLen = Math.hypot(toGateX, toGateZ) || 1;
+  const dot = Math.sin(player.heading) * (toGateX / toLen) + Math.cos(player.heading) * (toGateZ / toLen);
+  if (player.speed > 6 && dot < -0.35) {
+    race.wrongWayT += dt;
+    if (race.wrongWayT > 1.2) race.wrongWay = true;
+  } else {
+    race.wrongWayT = 0;
+    race.wrongWay = false;
+  }
+  $('wrong-way').classList.toggle('hidden', !race.wrongWay);
+  race.position = 1 + racers.filter((r) => racerProgress(r) > playerProgress()).length;
+  updateHud();
+}
+
+function finishRace() {
+  race.phase = 'finished';
+  race.finished = true;
+  race.finishTime = race.raceTime;
+  if (multiplayer) multiplayer.sendFinish(race.finishTime);
+  const entries = racers.map((r) => ({ name: r.name, time: r.finished ? r.finishTime : null, progress: racerProgress(r), isPlayer: false }));
+  entries.push({ name: 'You', time: race.finishTime, progress: playerProgress(), isPlayer: true });
+  entries.sort((a, b) => {
+    if (a.time !== null && b.time !== null) return a.time - b.time;
+    if (a.time !== null) return -1;
+    if (b.time !== null) return 1;
+    return b.progress - a.progress;
+  });
+  const rank = entries.findIndex((e) => e.isPlayer) + 1;
+  race.results = entries;
+  state.mode = 'finished';
+  $('finish-title').textContent = rank === 1 ? `You win ${currentTrack.name}!` : `Finished ${ordinal(rank)} of ${entries.length}`;
+  $('finish-time').textContent = `Total time ${formatTime(race.finishTime)} · Best lap ${race.bestLap ? formatTime(race.bestLap) : '--'}`;
+  $('finish-laps').textContent = `Laps: ${race.lapTimes.map((t) => formatTime(t)).join(' · ')}`;
+  $('finish-standings').innerHTML = entries.map((e, i) => `<div class="standing-row${e.isPlayer ? ' you' : ''}"><span>${i + 1}. ${e.name}</span><span>${e.time !== null ? formatTime(e.time) : 'racing…'}</span></div>`).join('');
+  $('finish-screen').classList.remove('hidden');
+  $('finish-restart-button').textContent = multiplayer?.connected
+    ? (multiplayer.isHost ? 'Race again (everyone)' : 'Wait for host to restart')
+    : 'Race again';
+  $('countdown').classList.add('hidden');
+  $('wrong-way').classList.add('hidden');
+  audio.finish();
+  updateHud();
+}
+
+// ---------------------------------------------------------------- multiplayer wiring
+function syncRacerSlots(players) {
+  // players: [{id, name, slot}] — remote racers occupy slots, the rest stay AI.
+  for (const r of racers) {
+    const p = players.find((pl) => pl.slot === r.slot);
+    if (p) {
+      if (r.kind !== 'remote' || r.peerId !== p.id) {
+        r.kind = 'remote'; r.peerId = p.id; r.name = p.name;
+        r.targetX = null; r.targetZ = null;
+      }
+    } else if (r.kind === 'remote') {
+      r.kind = 'ai'; r.peerId = null; r.name = RIVAL_DEFS[r.slot].name;
+      r.targetX = null; r.targetZ = null;
+    }
+  }
+}
+function updateLobbyUI(players, isHost) {
+  const list = $('mp-lobby');
+  const aiCount = Math.max(0, RIVAL_DEFS.length - (players.length - 1));
+  list.innerHTML = players.map((p) => `<div class="lobby-row"><span>${p.name}${p.isHost ? ' (host)' : ''}</span><span>ready</span></div>`).join('')
+    + `<div class="lobby-row ai"><span>AI rivals fill the grid</span><span>${aiCount}</span></div>`;
+  $('mp-start').classList.toggle('hidden', !isHost);
+  $('mp-status').textContent = isHost
+    ? `Room ${multiplayer.roomCode} — share the code, then start when everyone is in.`
+    : `Joined room ${multiplayer.roomCode}. Waiting for the host to start…`;
+}
+function wireMultiplayer() {
+  multiplayer = initMultiplayer({
+    getName: () => ($('mp-name').value || '').trim() || 'Wanderer',
+    getLocalState: () => ({ x: player.pos.x, z: player.pos.z, heading: player.heading, speed: player.speed, gate: race.gateIndex, lap: race.lap, finished: race.finished, finishTime: race.finishTime }),
+    onRemoteState: (id, s) => {
+      const r = racers.find((rr) => rr.peerId === id);
+      if (!r) return;
+      r.targetX = s.x; r.targetZ = s.z; r.targetHeading = s.heading;
+      r.speed = s.speed; r.gateIndex = s.gate; r.lap = s.lap;
+      if (s.finished && !r.finished) { r.finished = true; r.finishTime = s.finishTime; }
+      r.lastUpdate = performance.now();
+    },
+    onLobby: (players, isHost) => {
+      const prev = new Set(wireMultiplayer._ids || []);
+      const now = players.map((p) => p.id);
+      for (const id of prev) {
+        if (!now.includes(id)) {
+          const gone = (wireMultiplayer._names || {})[id];
+          if (gone) showToast(`<strong>${gone} left the race.</strong> AI took over their sail.`, 3.5);
+        }
+      }
+      wireMultiplayer._ids = now;
+      wireMultiplayer._names = Object.fromEntries(players.map((p) => [p.id, p.name]));
+      syncRacerSlots(players);
+      updateLobbyUI(players, isHost);
+    },
+    onStart: (startAt, trackId) => { if (trackId && trackId !== currentTrack.id) selectTrack(trackId); startGame({ startAt }); },
+    raceStarted: () => race.phase === 'countdown' || race.phase === 'racing',
+    onError: (msg) => {
+      $('mp-status').textContent = msg;
+      showToast(msg, 4);
+    },
+  });
+  window.__DUNE_WANDERER__.multiplayer = multiplayer;
+  $('mp-create').addEventListener('click', async () => {
+    $('mp-status').textContent = 'Creating room…';
+    try {
+      const code = await multiplayer.createRoom();
+      $('mp-status').textContent = `Room ${code} created. Share the code with the other player.`;
+      $('mp-leave').classList.remove('hidden');
+    } catch { /* the error is shown through onError */ }
+  });
+  $('mp-join').addEventListener('click', async () => {
+    const code = $('mp-code').value.trim();
+    $('mp-status').textContent = 'Joining room…';
+    try {
+      await multiplayer.joinRoom(code);
+      $('mp-leave').classList.remove('hidden');
+    } catch { /* the error is shown through onError */ }
+  });
+  $('mp-start').addEventListener('click', () => multiplayer.startRace(currentTrack.id));
+  $('mp-leave').addEventListener('click', () => {
+    multiplayer.leave();
+    $('mp-leave').classList.add('hidden');
+    $('mp-start').classList.add('hidden');
+    $('mp-lobby').innerHTML = '';
+    $('mp-status').textContent = 'Left the room. Solo race still works.';
+  });
+}
+
+
+// ---------------------------------------------------------------- online lobby wiring
+let lobby = null;
+function wireLobby() {
+  const onlineList = $('online-list');
+  const renderOnline = (list) => {
+    if (!list.length) {
+      onlineList.innerHTML = '<div class="lobby-row ai"><span>No other racers online yet</span><span>invite a friend</span></div>';
+      return;
+    }
+    onlineList.innerHTML = list.map((pl) => {
+      const trackName = TRACKS.find((t) => t.id === pl.track)?.name || '';
+      const busy = pl.status === 'racing';
+      return `<div class="lobby-row"><span>● ${pl.displayName}${trackName ? ` · ${trackName}` : ''}${busy ? ' · racing' : ''}</span>`
+        + `<button class="secondary-button challenge-button" type="button" data-challenge="${pl.id}" ${busy ? 'disabled' : ''}>Request match</button></div>`;
+    }).join('');
+    onlineList.querySelectorAll('[data-challenge]').forEach((btn) => {
+      btn.addEventListener('click', () => requestMatch([btn.dataset.challenge]));
+    });
+  };
+  lobby = initLobby({
+    getName: () => ($('mp-name').value || '').trim() || 'Wanderer',
+    getTrack: () => currentTrack.id,
+    getStatus: () => (state.mode === 'playing' ? 'racing' : 'online'),
+    busy: () => state.mode === 'playing' || multiplayer?.connected,
+    onOnline: renderOnline,
+    onStatus: (msg) => { $('online-status').textContent = msg; },
+    onConnected: () => renderOnline(lobby ? lobby.online.map((pl) => ({ ...pl, displayName: pl.name })) : []),
+    onIncomingRequest: (req) => {
+      const banner = $('match-request');
+      if (!req) { banner.classList.add('hidden'); return; }
+      const trackName = TRACKS.find((t) => t.id === req.track)?.name || 'a dune track';
+      $('match-request-text').textContent = `${req.fromName} wants to race you on ${trackName}. Accept?`;
+      banner.classList.remove('hidden');
+      audio.gate();
+    },
+    onRequestAccepted: (msg) => {
+      $('mp-status').textContent = `${msg.fromName} accepted! Room ${msg.code}. Press Start race when ready.`;
+      showToast(`<strong>${msg.fromName} accepted your match.</strong> Start the race when ready.`, 4);
+    },
+    onRequestDeclined: (msg) => {
+      $('mp-status').textContent = `${msg.fromName} declined the match request.`;
+    },
+    onRequestExpired: (why) => {
+      $('mp-status').textContent = why === 'timeout'
+        ? 'Match request timed out. The room is still open if they join with the code.'
+        : 'Match request declined by everyone asked.';
+    },
+  });
+  window.__DUNE_WANDERER__.lobby = lobby;
+  renderOnline([]);
+
+  async function requestMatch(targetIds) {
+    if (!targetIds.length) { $('mp-status').textContent = 'Nobody else is online yet. Share the game link and they will show up here.'; return; }
+    if (!lobby.connected) { $('mp-status').textContent = 'Online lobby is not connected. Use a room code instead.'; return; }
+    $('mp-status').textContent = 'Creating your room and sending the match request…';
+    try {
+      const code = multiplayer.connected && multiplayer.isHost ? multiplayer.roomCode : await multiplayer.createRoom();
+      $('mp-leave').classList.remove('hidden');
+      lobby.sendRequest(targetIds, code, currentTrack.id);
+      $('mp-status').textContent = `Match request sent. Room ${code} on ${currentTrack.name}. Waiting for them to accept…`;
+    } catch { /* error shown through multiplayer onError */ }
+  }
+  $('online-request-all').addEventListener('click', () => {
+    requestMatch(lobby.online.filter((pl) => pl.status !== 'racing').map((pl) => pl.id));
+  });
+  $('match-accept').addEventListener('click', async () => {
+    $('mp-status').textContent = 'Joining their room…';
+    try {
+      await lobby.acceptIncoming(async (code, trackId) => {
+        if (trackId && trackId !== currentTrack.id) selectTrack(trackId);
+        await multiplayer.joinRoom(code);
+        $('mp-leave').classList.remove('hidden');
+      });
+    } catch { /* error shown through multiplayer onError */ }
+  });
+  $('match-decline').addEventListener('click', () => lobby.declineIncoming());
+  $('mp-name').addEventListener('input', () => lobby.refreshName());
+  return lobby;
+}
+
+function wireTrackSelect() {
+  document.querySelectorAll('[data-track]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      selectTrack(btn.dataset.track);
+      lobby?.refreshName();
+      showToast(`<strong>${currentTrack.name}</strong> · ${currentTrack.difficulty} · ${TRACK_GATES.length} gates · ${RACE_LAPS} laps.`, 2.5);
+    });
+  });
+}
+
+
 function init() {
   buildHeightGrid();
   buildTerrain();
@@ -3052,17 +2665,13 @@ function init() {
   pruneSmallShadows();
   buildParticles();
   createPlayer();
-  createAimMarker();
   resizeRenderer();
   makeObjectiveMarker();
-  createPickups();
-  createMiniMissions();
   createBurrowers();
-  createRaptor(PLACES.ruins.x + 6, PLACES.ruins.z - 8);
-  createRaptor(PLACES.hollowCave.x + 14, PLACES.hollowCave.z + 12);
   createBuzzards();
-  createMimic();
   createTornadoes();
+  createRaceTrack();
+  createRacers();
   buildCompass();
   camera.position.set(player.pos.x + 13, player.pos.y + 7, player.pos.z + 15);
   camera.lookAt(player.pos.x, player.pos.y + 2, player.pos.z - 8);
@@ -3086,25 +2695,33 @@ function init() {
       const dt = 1 / 30;
       state.time += dt;
       if (state.mode === 'playing') {
-        updatePlayer(dt); updateProjectiles(dt); updateBurrowers(dt); updateBirds(dt); updateMimic(dt);
-        updateTornadoes(dt); updateCacti(dt); updatePickups(dt); updateMiniMissions(dt); updateParticles(dt);
+        updatePlayer(dt); updateProjectiles(dt); updateBurrowers(dt); updateBirds(dt);
+        updateTornadoes(dt); updateCacti(dt); updateRace(dt); updateRacers(dt); updateGustZones(); updateObstacles(dt); updateParticles(dt);
       }
     }
     updateHud(); drawMinimap();
   };
   window.__DUNE_WANDERER__ = {
-    state, player, mimic, projectiles, burrowers, raptors, buzzards, caves, cacti, miniMissions, tornadoes,
+    state, player, race, racers, get gates() { return TRACK_GATES; }, get gustZones() { return GUST_ZONES; },
+    burrowers, buzzards, cacti, tornadoes, projectiles, colliders,
     worldRadius: WORLD_RADIUS, places: PLACES,
-    startGame, fireCatapult, triggerMimic, questInfo, interact, simulate, getStats, toggleQuestLog, chooseUpgrade, grantRelic,
+    startGame, restartGame, gustDash, resetRace, finishRace, racerProgress, playerProgress,
+    tracks: TRACKS, selectTrack, getTrack: () => currentTrack, getObstacles: () => trackObstacles, lobby: null,
+    simulate,
     getPerformance: () => ({ pixelRatio: renderer.getPixelRatio(), drawCalls: renderer.info.render.calls, triangles: renderer.info.render.triangles, geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures }),
-    getAim: () => ({ point: aimPoint.toArray(), guideVisible: false, markerVisible: !!aimMarker?.visible }),
-    shooting: { stoneSpeed: SHOT_SPEED, firePotSpeed: FIRE_POT_SPEED, stoneReload: STONE_RELOAD, firePotReload: FIRE_POT_RELOAD, gravity: 0 },
-    oases: OASES.map((oasis) => ({ id: oasis.id, name: oasis.place.name, trap: oasis.trap, x: oasis.place.x, z: oasis.place.z })),
     getCameraYaw: () => cameraYaw,
+    resetView: () => { fpLookYaw = 0; fpPitch = -0.04; },
     getCameraPitch: () => clamp(fpPitch, -0.85, 1.25),
     getView: () => ({ mode: 'first-person', yaw: cameraYaw, pitch: clamp(fpPitch, -0.85, 1.25), eyeHeight: 2.32 }),
     cactusSummary: () => ({ total: cacti.length, shooters: cacti.filter((c) => c.shooter).length, range: 22 }),
+    multiplayer: null,
   };
+  wireMultiplayer();
+  wireTrackSelect();
+  const savedTrack = sessionStorage.getItem('dune-wanderer-track');
+  if (savedTrack && savedTrack !== currentTrack.id) selectTrack(savedTrack);
+  else selectTrack(currentTrack.id);
+  wireLobby();
   animate();
 }
 init();

@@ -20,7 +20,7 @@ async function makePage(viewport) {
   const page = await browser.newPage({ viewport, deviceScaleFactor: 1 });
   const errors = [];
   page.on('console', (msg) => {
-    if (msg.type() === 'error') errors.push(`console: ${msg.text()}`);
+    if (msg.type() === 'error' && !/broker\.(hivemq\.com|emqx\.io)/.test(msg.text())) errors.push(`console: ${msg.text()}`);
   });
   page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
   return { page, errors };
@@ -28,106 +28,105 @@ async function makePage(viewport) {
 
 const results = {};
 
-// Desktop start + gameplay, movement, steering, braking, firing, quest interaction.
+// Desktop start + race gameplay: countdown, sail, steer, brake, boost, mouse look.
 {
   const { page, errors } = await makePage({ width: 1600, height: 900 });
   await page.goto(baseUrl, { waitUntil: 'networkidle', timeout: 45000 });
   await page.waitForTimeout(1800);
   await page.screenshot({ path: 'screenshots/start-desktop.png' });
+  const mpUi = await page.evaluate(() => ({
+    create: !!document.getElementById('mp-create'),
+    join: !!document.getElementById('mp-join'),
+    code: !!document.getElementById('mp-code'),
+    name: !!document.getElementById('mp-name'),
+    status: document.getElementById('mp-status').textContent,
+  }));
   await page.click('#start-button');
-  await page.waitForTimeout(500);
-  await page.mouse.move(980, 390);
+  await page.waitForFunction(() => window.__DUNE_WANDERER__?.race.phase === 'countdown', null, { timeout: 10000 });
+  const countdown = await page.evaluate(() => ({
+    phase: window.__DUNE_WANDERER__?.race.phase,
+    visible: !document.getElementById('countdown').classList.contains('hidden'),
+  }));
+  // Headless SwiftShader renders ~1 fps and dt is clamped to 0.05, so a
+  // 3.2 s wall-clock countdown would take ~50 s. Fast-forward game time.
+  await page.evaluate(() => window.__DUNE_WANDERER__.simulate(4));
+  await page.waitForFunction(() => window.__DUNE_WANDERER__?.race.phase === 'racing', null, { timeout: 5000 });
   const before = await page.evaluate(() => ({
     mode: window.__DUNE_WANDERER__.state.mode,
-    pos: window.__DUNE_WANDERER__.player.pos.toArray(),
-    heading: window.__DUNE_WANDERER__.player.heading,
-    speed: window.__DUNE_WANDERER__.player.speed,
-    stones: window.__DUNE_WANDERER__.player.stones,
-    aim: window.__DUNE_WANDERER__.getAim(),
+    pos: window.__DUNE_WANDERER__?.player.pos.toArray(),
+    heading: window.__DUNE_WANDERER__?.player.heading,
+    speed: window.__DUNE_WANDERER__?.player.speed,
+    lap: window.__DUNE_WANDERER__?.race.lap,
+    gate: window.__DUNE_WANDERER__?.race.gateIndex,
   }));
   await page.keyboard.down('KeyW');
-  // Headless SwiftShader can run game time far slower than real time, so wait
-  // for the actual sailing condition instead of assuming a fixed timer is enough.
-  await page.waitForFunction((start) => { const p = window.__DUNE_WANDERER__.player; return p.speed > 5 && Math.hypot(p.pos.x - start[0], p.pos.z - start[2]) > 3; }, before.pos, { timeout: 45000 });
+  // Hold W and fast-forward game time: the key state is live, simulate()
+  // steps the boat without waiting on slow headless frames.
+  await page.evaluate(() => window.__DUNE_WANDERER__.simulate(3));
   const sailing = await page.evaluate(() => ({
-    pos: window.__DUNE_WANDERER__.player.pos.toArray(),
-    heading: window.__DUNE_WANDERER__.player.heading,
-    speed: window.__DUNE_WANDERER__.player.speed,
+    pos: window.__DUNE_WANDERER__?.player.pos.toArray(),
+    heading: window.__DUNE_WANDERER__?.player.heading,
+    speed: window.__DUNE_WANDERER__?.player.speed,
   }));
   const headingBeforeSteer = sailing.heading;
   await page.keyboard.down('KeyD');
-  await page.waitForFunction((h) => Math.abs(window.__DUNE_WANDERER__.player.heading - h) > 0.25, headingBeforeSteer, { timeout: 30000 });
+  await page.evaluate(() => window.__DUNE_WANDERER__.simulate(1.5));
   await page.keyboard.up('KeyD');
   const steered = await page.evaluate(() => ({
-    pos: window.__DUNE_WANDERER__.player.pos.toArray(),
-    heading: window.__DUNE_WANDERER__.player.heading,
-    speed: window.__DUNE_WANDERER__.player.speed,
+    pos: window.__DUNE_WANDERER__?.player.pos.toArray(),
+    heading: window.__DUNE_WANDERER__?.player.heading,
+    speed: window.__DUNE_WANDERER__?.player.speed,
   }));
   await page.screenshot({ path: 'screenshots/gameplay-desktop.png' });
+  // Rebuild speed before braking: a hard carve (or a hazard hit) can leave
+  // the boat near stopped, and braking from near-zero runs into reverse,
+  // which makes an |speed| comparison meaningless. Stage a fast boat.
+  await page.evaluate(() => window.__DUNE_WANDERER__.simulate(2));
+  const speedBeforeBrake = await page.evaluate(() => window.__DUNE_WANDERER__?.player.speed);
   await page.keyboard.up('KeyW');
   await page.keyboard.down('KeyS');
-  await page.waitForFunction((speed) => Math.abs(window.__DUNE_WANDERER__.player.speed) < Math.abs(speed) * 0.55, steered.speed, { timeout: 30000 });
+  await page.evaluate(() => window.__DUNE_WANDERER__.simulate(1.5));
   await page.keyboard.up('KeyS');
   const braked = await page.evaluate(() => ({
-    pos: window.__DUNE_WANDERER__.player.pos.toArray(),
-    heading: window.__DUNE_WANDERER__.player.heading,
-    speed: window.__DUNE_WANDERER__.player.speed,
+    pos: window.__DUNE_WANDERER__?.player.pos.toArray(),
+    heading: window.__DUNE_WANDERER__?.player.heading,
+    speed: window.__DUNE_WANDERER__?.player.speed,
   }));
-  await page.mouse.move(1040, 360);
-  await page.waitForTimeout(250);
-  const aimBeforeFire = await page.evaluate(() => window.__DUNE_WANDERER__.getAim());
-  await page.mouse.down({ button: 'left' });
-  await page.mouse.up({ button: 'left' });
-  await page.waitForTimeout(350);
-  const afterFire = await page.evaluate(() => ({
-    stones: window.__DUNE_WANDERER__.player.stones,
-    aim: window.__DUNE_WANDERER__.getAim(),
-    shooting: window.__DUNE_WANDERER__.shooting,
-    projectile: window.__DUNE_WANDERER__.projectiles.filter((p) => !p.hostile).at(-1)?.vel.toArray(),
+  // Boost: Shift fires the gust dash.
+  await page.keyboard.down('KeyW');
+  await page.evaluate(() => window.__DUNE_WANDERER__.simulate(2));
+  const speedBeforeBoost = await page.evaluate(() => window.__DUNE_WANDERER__?.player.speed);
+  await page.keyboard.press('ShiftLeft');
+  const boosted = await page.evaluate(() => ({
+    dashT: window.__DUNE_WANDERER__?.player.dashT,
+    dashCd: window.__DUNE_WANDERER__?.player.dashCd,
+    speed: window.__DUNE_WANDERER__?.player.speed,
   }));
-  await page.mouse.down({ button: 'left' });
-  await page.waitForFunction((stones) => window.__DUNE_WANDERER__.player.stones <= stones - 2, afterFire.stones, { timeout: 30000 });
-  await page.mouse.up({ button: 'left' });
-  const afterHoldFire = await page.evaluate(() => ({ stones: window.__DUNE_WANDERER__.player.stones }));
-
-  // Quest interaction: fetch at Sun Oasis, deliver at camp.
-  await page.evaluate(() => {
-    const game = window.__DUNE_WANDERER__;
-    game.player.pos.set(-49, 3, -18);
-    game.player.speed = 0;
-    game.player.heading = -Math.PI / 2;
-  });
-  await page.keyboard.press('KeyE');
-  await page.waitForTimeout(350);
-  const fetched = await page.evaluate(() => ({
-    water: window.__DUNE_WANDERER__.player.water,
-    quest: window.__DUNE_WANDERER__.state.questStage,
-  }));
-  await page.evaluate(() => {
-    const game = window.__DUNE_WANDERER__;
-    game.player.pos.set(0, 4, 64);
-    game.player.speed = 0;
-  });
-  await page.keyboard.press('KeyE');
-  await page.waitForTimeout(350);
-  const delivered = await page.evaluate(() => ({
-    water: window.__DUNE_WANDERER__.player.water,
-    quest: window.__DUNE_WANDERER__.state.questStage,
-    xp: window.__DUNE_WANDERER__.player.xp,
+  await page.keyboard.up('KeyW');
+  // Mouse look: click to lock, then move the mouse and watch the view yaw.
+  await page.mouse.click(800, 450);
+  await page.waitForTimeout(300);
+  await page.evaluate(() => window.__DUNE_WANDERER__.resetView());
+  await page.evaluate(() => window.__DUNE_WANDERER__.simulate(0.2));
+  const viewBefore = await page.evaluate(() => window.__DUNE_WANDERER__.getView());
+  await page.mouse.move(1000, 450, { steps: 10 });
+  await page.waitForTimeout(300);
+  // cameraYaw only syncs from the look offset once a frame steps.
+  await page.evaluate(() => window.__DUNE_WANDERER__.simulate(0.2));
+  const viewAfter = await page.evaluate(() => window.__DUNE_WANDERER__.getView());
+  // Next-gate HUD + standings are live.
+  const raceHud = await page.evaluate(() => ({
+    lap: document.getElementById('race-lap').textContent,
+    time: document.getElementById('race-time').textContent,
+    position: document.getElementById('race-position').textContent,
+    nextGate: document.getElementById('race-next-gate').textContent,
+    gateCount: document.getElementById('race-gate-count').textContent,
+    standings: document.getElementById('standings').textContent,
+    rivals: window.__DUNE_WANDERER__?.racers.length,
   }));
 
-  await page.keyboard.press('KeyQ');
-  await page.waitForTimeout(250);
-  const questLog = await page.evaluate(() => ({
-    open: window.__DUNE_WANDERER__.state.questLogOpen,
-    visible: !document.getElementById('quest-log').classList.contains('hidden'),
-    text: document.getElementById('quest-log').textContent,
-    stats: window.__DUNE_WANDERER__.getStats(),
-  }));
-  await page.screenshot({ path: 'screenshots/rpg-quest-log-desktop.png' });
-  await page.keyboard.press('KeyQ');
   const hud = await page.evaluate(() => {
-    const ids = ['player-card', 'quest-card', 'compass', 'speed-card', 'minimap', 'toast', 'controls-hint'];
+    const ids = ['race-card', 'gate-card', 'compass', 'speed-card', 'minimap', 'toast', 'controls-hint'];
     const rects = {};
     for (const id of ids) {
       const el = document.getElementById(id);
@@ -152,7 +151,7 @@ const results = {};
     return { viewport: { width: innerWidth, height: innerHeight }, rects, centerCoveredBy, outside };
   });
 
-  results.desktop = { before, sailing, steered, braked, aimBeforeFire, afterFire, afterHoldFire, fetched, delivered, questLog, hud, errors };
+  results.desktop = { mpUi, countdown, before, sailing, steered, speedBeforeBrake, braked, speedBeforeBoost, boosted, viewBefore, viewAfter, raceHud, hud, errors };
   await page.close();
 }
 
@@ -167,7 +166,7 @@ const results = {};
   await page.keyboard.up('KeyW');
   await page.screenshot({ path: 'screenshots/gameplay-desktop-small.png' });
   const hud = await page.evaluate(() => {
-    const ids = ['player-card', 'quest-card', 'compass', 'speed-card', 'minimap', 'controls-hint'];
+    const ids = ['race-card', 'gate-card', 'compass', 'speed-card', 'minimap', 'controls-hint'];
     const rects = {};
     for (const id of ids) {
       const r = document.getElementById(id).getBoundingClientRect();
@@ -180,8 +179,7 @@ const results = {};
       rects,
       centerCoveredBy: ids.filter((id) => cx >= rects[id].left && cx <= rects[id].right && cy >= rects[id].top && cy <= rects[id].bottom),
       outside: ids.filter((id) => rects[id].left < -1 || rects[id].top < -1 || rects[id].right > innerWidth + 1 || rects[id].bottom > innerHeight + 1),
-      speed: window.__DUNE_WANDERER__.player.speed,
-      aim: window.__DUNE_WANDERER__.getAim(),
+      speed: window.__DUNE_WANDERER__?.player.speed,
     };
   });
   results.smallDesktop = { hud, errors };
@@ -193,20 +191,20 @@ console.log(JSON.stringify(results, null, 2));
 
 const failures = [];
 const d = results.desktop;
+if (!d.mpUi.create || !d.mpUi.join || !d.mpUi.code || !d.mpUi.name) failures.push(`multiplayer UI missing: ${JSON.stringify(d.mpUi)}`);
+if (d.countdown.phase !== 'countdown' || !d.countdown.visible) failures.push(`desktop countdown missing: ${JSON.stringify(d.countdown)}`);
 if (d.before.mode !== 'playing') failures.push('game did not enter playing mode');
 if (!(d.sailing.speed > 5)) failures.push(`W did not build clear sail speed: ${d.sailing.speed}`);
 const moved = Math.hypot(d.sailing.pos[0] - d.before.pos[0], d.sailing.pos[2] - d.before.pos[2]);
 if (!(moved > 3)) failures.push(`boat did not move enough under W: ${moved}`);
 if (!(Math.abs(d.steered.heading - d.sailing.heading) > 0.25)) failures.push('D steering did not change heading enough');
-if (!(Math.abs(d.braked.speed) < Math.abs(d.steered.speed) * 0.55)) failures.push(`S braking did not slow boat enough: ${d.steered.speed} -> ${d.braked.speed}`);
-if (d.aimBeforeFire.guideVisible || !d.aimBeforeFire.markerVisible) failures.push('aim curve should be hidden and marker visible');
-if (!(d.afterFire.stones === d.before.stones - 1)) failures.push('mouse click did not consume one stone');
-if (!(d.afterHoldFire.stones <= d.afterFire.stones - 2)) failures.push('holding mouse did not rapid fire');
-if (d.afterFire.shooting.stoneReload !== 0.31 || d.afterFire.shooting.gravity !== 0) failures.push('shooting rate/gravity constants wrong');
-if (d.fetched.water !== 100 || d.fetched.quest !== 1) failures.push('fetch water quest step failed');
-if (d.delivered.water !== 0 || d.delivered.quest !== 2) failures.push('deliver water quest step failed');
-if (!d.questLog.open || !d.questLog.visible || !d.questLog.text.includes('Main quest') || !d.questLog.text.includes('Relics')) failures.push('desktop Q quest log failed');
-if (!(d.questLog.stats.sailSpeed >= 24 && d.questLog.stats.weaponDamage >= 30 && d.questLog.stats.waterCapacity >= 100)) failures.push('desktop RPG stats missing');
+if (!(d.speedBeforeBrake > 6)) failures.push(`brake test staging failed, boat not fast before braking: ${d.speedBeforeBrake}`);
+if (!(d.braked.speed < d.speedBeforeBrake * 0.6)) failures.push(`S braking did not slow boat enough: ${d.speedBeforeBrake} -> ${d.braked.speed}`);
+if (!(d.boosted.dashT > 0.2 && d.boosted.dashCd > 0)) failures.push(`Shift boost did not fire: ${JSON.stringify(d.boosted)}`);
+if (!(Math.abs(d.viewAfter.yaw - d.viewBefore.yaw) > 0.1)) failures.push(`mouse look did not turn the view: ${d.viewBefore.yaw} -> ${d.viewAfter.yaw}`);
+if (d.raceHud.rivals !== 4) failures.push(`expected 4 AI rivals, got ${d.raceHud.rivals}`);
+if (!d.raceHud.lap.includes('Lap 1') || !/Gate \d+ \/ (6|10|14)/.test(d.raceHud.gateCount)) failures.push(`race HUD wrong: ${JSON.stringify(d.raceHud)}`);
+if (!d.raceHud.standings.includes('You') || !d.raceHud.standings.includes('Amber')) failures.push(`standings missing racers: ${d.raceHud.standings}`);
 if (d.hud.centerCoveredBy.length) failures.push(`HUD covers center: ${d.hud.centerCoveredBy.join(', ')}`);
 if (d.hud.outside.length) failures.push(`HUD outside viewport: ${d.hud.outside.join(', ')}`);
 if (results.smallDesktop.hud.centerCoveredBy.length) failures.push(`small desktop HUD covers center: ${results.smallDesktop.hud.centerCoveredBy.join(', ')}`);

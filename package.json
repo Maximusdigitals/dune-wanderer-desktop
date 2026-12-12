@@ -1,5 +1,6 @@
 {
   "dependencies": {
+    "peerjs": "^1.5.5",
     "three": "^0.187.0"
   },
   "devDependencies": {
@@ -15,7 +16,8 @@
     "screenshot": "node scripts/screenshot.mjs",
     "verify:desktop": "node scripts/verify-desktop.mjs",
     "verify:gameplay": "node scripts/verify-gameplay.mjs",
-    "verify:performance": "node scripts/verify-performance.mjs"
+    "verify:performance": "node scripts/verify-performance.mjs",
+    "verify:multiplayer": "node scripts/verify-multiplayer.mjs"
   },
   "type": "module",
   "version": "0.1.0",

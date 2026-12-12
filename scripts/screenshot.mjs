@@ -53,7 +53,7 @@ await page.evaluate(() => {
 await page.keyboard.press('KeyE');
 await page.waitForTimeout(350);
 const fetched = await page.evaluate(() => ({
-  water: window.__DUNE_WANDERER__.player.water,
+  water: window.__DUNE_WANDERER__?.player.water,
   quest: window.__DUNE_WANDERER__.state.questStage,
 }));
 await page.evaluate(() => {
@@ -64,9 +64,9 @@ await page.evaluate(() => {
 await page.keyboard.press('KeyE');
 await page.waitForTimeout(350);
 const delivered = await page.evaluate(() => ({
-  water: window.__DUNE_WANDERER__.player.water,
+  water: window.__DUNE_WANDERER__?.player.water,
   quest: window.__DUNE_WANDERER__.state.questStage,
-  xp: window.__DUNE_WANDERER__.player.xp,
+  xp: window.__DUNE_WANDERER__?.player.xp,
 }));
 const mimic = await page.evaluate(() => {
   const game = window.__DUNE_WANDERER__;
@@ -84,7 +84,7 @@ const mimicAfter = await page.evaluate(() => ({
   state: window.__DUNE_WANDERER__.mimic.state,
   hp: window.__DUNE_WANDERER__.mimic.hp,
   quest: window.__DUNE_WANDERER__.state.questStage,
-  playerHp: window.__DUNE_WANDERER__.player.hp,
+  playerHp: window.__DUNE_WANDERER__?.player.hp,
 }));
 await page.screenshot({ path: 'screenshots/mimic.png', fullPage: false });
 await browser.close();

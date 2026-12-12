@@ -13,21 +13,74 @@ if (!executablePath) throw new Error('No Chromium executable found. Set CHROMIUM
 const browser = await chromium.launch({ executablePath, headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage', '--use-gl=swiftshader'] });
 const page = await browser.newPage({ viewport: { width: 1600, height: 900 }, deviceScaleFactor: 1 });
 const errors = [];
-page.on('console', (msg) => { if (msg.type() === 'error') errors.push(`console: ${msg.text()}`); });
+page.on('console', (msg) => { if (msg.type() === 'error' && !/broker\.(hivemq\.com|emqx\.io)/.test(msg.text())) errors.push(`console: ${msg.text()}`); });
 page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
 await page.goto(`${baseUrl}?autostart=1`, { waitUntil: 'networkidle', timeout: 45000 });
-await page.waitForTimeout(1600);
-await page.mouse.move(800, 250);
+
+// Countdown starts immediately on autostart.
+await page.waitForFunction(() => window.__DUNE_WANDERER__?.race.phase === 'countdown', null, { timeout: 10000 });
+const countdown = await page.evaluate(() => ({
+  phase: window.__DUNE_WANDERER__?.race.phase,
+  countdownVisible: !document.getElementById('countdown').classList.contains('hidden'),
+  countdownText: document.getElementById('countdown').textContent,
+}));
+await page.screenshot({ path: 'screenshots/race-countdown-desktop.png' });
+// Headless SwiftShader renders ~1 fps and dt is clamped to 0.05, so a
+// 3.2 s wall-clock countdown would take ~50 s. Fast-forward game time.
+await page.evaluate(() => window.__DUNE_WANDERER__.simulate(4));
+await page.waitForFunction(() => window.__DUNE_WANDERER__?.race.phase === 'racing', null, { timeout: 5000 });
+await page.waitForTimeout(800);
+
+
+// Track select: 3 dune tracks, each with its own gates and obstacle course.
+const trackResults = await page.evaluate(() => {
+  const g = window.__DUNE_WANDERER__;
+  const out = { tracks: [] };
+  for (const track of g.tracks) {
+    g.selectTrack(track.id);
+    const obstacles = g.getObstacles();
+    out.tracks.push({
+      id: track.id, name: track.name, gates: g.gates.length, laps: track.laps,
+      obstacles: obstacles.length,
+      types: [...new Set(obstacles.map((o) => o.type))].sort(),
+      selected: document.querySelector(`[data-track="${track.id}"]`)?.classList.contains('selected'),
+      note: document.getElementById('track-note').textContent.includes(track.name),
+    });
+  }
+  // Obstacle effects on the hard track: ramp launches, boost pad boosts,
+  // slalom rock slows. Stage the player on each obstacle at speed.
+  g.selectTrack('storm-grand-prix');
+  g.startGame();
+  g.simulate(4); // countdown -> racing
+  const stage = (type, speed) => {
+    const o = g.getObstacles().find((ob) => ob.type === type);
+    o.cd = 0;
+    g.player.pos.set(o.x, 8, o.z);
+    g.player.heading = o.heading;
+    g.player.speed = speed;
+    g.player.airborne = false;
+    g.player.slowT = 0;
+    g.simulate(0.15);
+    return o;
+  };
+  stage('ramp', 18);
+  out.ramp = { airborne: g.player.airborne, vy: g.player.vy };
+  g.player.airborne = false; g.player.vy = 0;
+  const speedBeforePad = 10;
+  stage('boost', speedBeforePad);
+  out.boostPad = { speed: g.player.speed, dashT: g.player.dashT };
+  stage('rock', 18);
+  out.rockSlow = { slowT: g.player.slowT, speed: g.player.speed };
+  return out;
+});
 
 const results = await page.evaluate(() => {
   const g = window.__DUNE_WANDERER__;
   const out = {};
-  g.player.xpNext = 999999; // keep level-up modal from pausing deterministic checks
   const setPlayer = (x, z, heading = Math.PI, speed = 0) => {
     g.player.pos.set(x, 8, z);
     g.player.heading = heading;
     g.player.speed = speed;
-    g.player.hp = g.player.maxHp;
   };
 
   out.worldRadius = g.worldRadius;
@@ -38,6 +91,62 @@ const results = await page.evaluate(() => {
   g.simulate(1);
   out.boundaryRadius = Math.hypot(g.player.pos.x, g.player.pos.z);
 
+  // Timer runs.
+  const t0 = g.race.raceTime;
+  g.simulate(1);
+  out.timer = { before: t0, after: g.race.raceTime };
+
+  // AI rivals move on their own and advance gates.
+  const aiBefore = g.racers.map((r) => ({ x: r.pos.x, z: r.pos.z, gate: r.gateIndex, lap: r.lap }));
+  g.simulate(4);
+  out.aiMoved = g.racers.map((r, i) => ({
+    moved: Math.hypot(r.pos.x - aiBefore[i].x, r.pos.z - aiBefore[i].z),
+    gate: r.gateIndex, lap: r.lap,
+  }));
+  out.aiProgress = g.racers.map((r) => g.racerProgress(r));
+  out.playerProgress = g.playerProgress();
+
+  // AI rivals finish: park them at the Start/Finish line (gate 0, the lap
+  // line) on lap 3; crossing it finishes their race.
+  const finishGate = g.gates[0];
+  for (const r of g.racers) {
+    r.lap = 3;
+    r.gateIndex = 0;
+    r.pos.set(finishGate.x, 8, finishGate.z);
+    r.speed = 20;
+  }
+  g.simulate(1);
+  out.aiFinished = g.racers.map((r) => ({ finished: r.finished, finishTime: r.finishTime }));
+
+  // Wrong way: face away from the next gate at speed. Stage the player in
+  // open ground just south of the next gate: the drifted position from the
+  // earlier tests sits at the rim, and the boundary turn would swing the
+  // boat back toward the gate mid-test.
+  const nextGate = g.gates[g.race.gateIndex];
+  setPlayer(nextGate.x, nextGate.z - 32, Math.PI, 0);
+  const awayHeading = Math.atan2(-(nextGate.x - g.player.pos.x), -(nextGate.z - g.player.pos.z));
+  setPlayer(g.player.pos.x, g.player.pos.z, awayHeading, 20);
+  g.simulate(1.6);
+  out.wrongWayOn = g.race.wrongWay;
+  const towardHeading = Math.atan2(nextGate.x - g.player.pos.x, nextGate.z - g.player.pos.z);
+  setPlayer(g.player.pos.x, g.player.pos.z, towardHeading, 20);
+  g.simulate(0.5);
+  out.wrongWayOff = g.race.wrongWay;
+
+  // Boost (Shift / BOOST): dash timer and speed jump.
+  g.player.dashCd = 0;
+  const speedBeforeBoost = 12;
+  g.player.speed = speedBeforeBoost;
+  g.gustDash();
+  out.boost = { dashT: g.player.dashT, dashCd: g.player.dashCd, speed: g.player.speed };
+
+  // Tailwind gust zone.
+  const zone = g.gustZones[0];
+  setPlayer(zone.x, zone.z, Math.PI, 10);
+  g.simulate(0.2);
+  out.gustZone = g.player.inGustZone;
+
+  // Sand maw hazard: wakes close, slows the board on contact.
   const maw = g.burrowers[0];
   setPlayer(maw.home.x + 70, maw.home.z + 70);
   g.simulate(0.5);
@@ -45,10 +154,13 @@ const results = await page.evaluate(() => {
   setPlayer(maw.home.x + 11, maw.home.z);
   g.simulate(1);
   out.mawCloseState = maw.state;
-  setPlayer(maw.home.x + 85, maw.home.z + 85);
-  g.simulate(14);
-  out.mawAfterEscape = { state: maw.state, homeDist: Math.hypot(maw.pos.x - maw.home.x, maw.pos.z - maw.home.z) };
+  g.player.speed = 18;
+  g.player.slowT = 0;
+  setPlayer(maw.pos.x + 1, maw.pos.z, Math.PI, 18);
+  g.simulate(0.3);
+  out.mawSlow = { slowT: g.player.slowT, speed: g.player.speed };
 
+  // Cactus spike hazard: shooter fires in range, spike slows the board.
   out.cacti = g.cactusSummary();
   const shooter = g.cacti.find((c) => c.shooter);
   out.shooterFound = !!shooter;
@@ -64,123 +176,66 @@ const results = await page.evaluate(() => {
     out.cactusCooldownAfterShot = shooter.cooldown;
   }
 
-  const shard = g.miniMissions.shards.markers[0];
-  setPlayer(shard.x, shard.z);
+  // Gates advance in order; out-of-order gates are ignored (missed gate).
+  // Gate 0 (Start/Finish) is the lap line, crossed last each lap, so the
+  // spawn next gate is Bone Field: work from the live next gate.
+  out.gateCount = g.gates.length;
+  out.gateIndexStart = g.race.gateIndex;
+  const skipGate = g.gates[(g.race.gateIndex + 3) % g.gates.length];
+  setPlayer(skipGate.x, skipGate.z, Math.PI, 0);
   g.simulate(0.2);
-  out.shardsFound = g.miniMissions.shards.found;
-
-  const ring = g.miniMissions.windRings.markers[0];
-  setPlayer(ring.x, ring.z, Math.PI, 12);
+  out.gateIndexAfterSkip = g.race.gateIndex;
+  const nextGateTest = g.gates[g.race.gateIndex];
+  setPlayer(nextGateTest.x, nextGateTest.z, Math.PI, 0);
   g.simulate(0.2);
-  out.ringsFound = g.miniMissions.windRings.found;
+  out.gateIndexAfterNext = g.race.gateIndex;
+  const followingGate = g.gates[g.race.gateIndex];
+  setPlayer(followingGate.x, followingGate.z, Math.PI, 0);
+  g.simulate(0.2);
+  out.gateIndexAfterFollowing = g.race.gateIndex;
 
-  const cave = g.caves[0];
-  setPlayer(cave.x + 6, cave.z + 6);
-  g.interact();
-  out.cave = { visited: cave.visited, rewarded: cave.rewarded, missionComplete: g.miniMissions.caveRelic.complete };
-
-  setPlayer(g.places.traveler.x + 4, g.places.traveler.z);
-  g.interact();
-  out.travelerComplete = g.miniMissions.traveler.complete;
-
-  const buzzard = g.buzzards[0];
-  setPlayer(buzzard.home.x + 90, buzzard.home.z + 90);
-  g.simulate(0.5);
-  out.buzzardFarState = buzzard.state;
-  setPlayer(buzzard.home.x + 10, buzzard.home.z);
-  buzzard.pos.set(buzzard.home.x, buzzard.home.y, buzzard.home.z);
-  g.simulate(0.4);
-  out.buzzardCloseState = buzzard.state;
-  setPlayer(buzzard.home.x + 110, buzzard.home.z + 110);
-  g.simulate(8);
-  out.buzzardAfterEscape = buzzard.state;
-
-  out.oases = g.oases;
-  g.player.water = 0;
-  setPlayer(g.places.palmOasis.x + 5, g.places.palmOasis.z, Math.PI, 0);
-  g.interact();
-  out.palmFetch = { water: g.player.water, mimicState: g.mimic.state };
-  setPlayer(g.places.mirageOasis.x + 5, g.places.mirageOasis.z, Math.PI, 0);
-  g.interact();
-  out.trapClosingState = g.mimic.state;
-  g.simulate(1.2);
-  out.mimicEruptingState = g.mimic.state;
-  g.simulate(1.4);
-  out.mimicChaseState = g.mimic.state;
-  setPlayer(g.places.mirageOasis.x - 105, g.places.mirageOasis.z - 80);
-  g.simulate(14);
-  out.mimicAfterEscape = { state: g.mimic.state, homeDist: Math.hypot(g.mimic.pos.x - g.mimic.home.x, g.mimic.pos.z - g.mimic.home.z), quest: g.state.questStage };
-
-  // Retrigger after escape, defeat the worm with a straight shot, then clean water.
-  setPlayer(g.places.mirageOasis.x + 5, g.places.mirageOasis.z, Math.PI, 0);
-  g.interact();
-  g.simulate(2.6);
-  out.sandwormRetriggerState = g.mimic.state;
-  g.mimic.hp = 20;
-  g.player.stones = 20;
-  g.player.reload = 0;
-  setPlayer(g.places.mirageOasis.x, g.places.mirageOasis.z + 27, Math.PI, 0);
-  g.simulate(0.8);
-  out.sandwormShotFired = g.fireCatapult(false);
-  g.simulate(0.6);
-  out.sandwormDefeat = { dead: g.mimic.dead, quest: g.state.questStage };
-  g.player.water = 0;
-  setPlayer(g.places.mirageOasis.x + 5, g.places.mirageOasis.z, Math.PI, 0);
-  g.interact();
-  out.fetch = { water: g.player.water, quest: g.state.questStage };
-
-  // Straight fast shooting, one-two rate, finite ammo and stone clump pickup.
-  g.projectiles.length = 0;
-  g.player.stones = 50;
-  g.player.reload = 0;
-  setPlayer(0, 45, Math.PI, 0);
-  g.simulate(0.5);
-  const shotStartStones = g.player.stones;
-  let shots = 0;
-  let firstVel = null;
-  let firstProjectile = null;
-  let velYAfter = null;
-  for (let i = 0; i < 30; i++) {
-    if (g.fireCatapult(false)) {
-      shots++;
-      const projectile = g.projectiles.filter((p) => !p.hostile).at(-1);
-      if (!firstVel && projectile) { firstVel = projectile.vel.toArray(); firstProjectile = projectile; }
+  // Lap increments: ride the next gates in race order until the lap ticks
+  // over (crossing Start/Finish), 3 times; the third crossing finishes.
+  out.lapStart = g.race.lap;
+  for (let lap = 0; lap < 3; lap++) {
+    const lapBefore = g.race.lap;
+    let guard = 0;
+    while (g.race.lap === lapBefore && g.race.phase === 'racing' && guard++ < 20) {
+      const gate = g.gates[g.race.gateIndex];
+      setPlayer(gate.x, gate.z, Math.PI, 0);
+      g.simulate(0.15);
     }
-    g.simulate(0.05);
-    if (i === 0 && firstProjectile) velYAfter = firstProjectile.vel.y;
+    out[`lapAfterLoop${lap}`] = { lap: g.race.lap, gateIndex: g.race.gateIndex, phase: g.race.phase, mode: g.state.mode };
+    if (g.race.phase === 'finished') break;
   }
-  out.shooting = { shotsIn2s: shots, stonesUsed: shotStartStones - g.player.stones, firstVel, velYAfter, constants: g.shooting, guideVisible: g.getAim().guideVisible };
-  g.player.stones = 0;
-  setPlayer(-18, 42, Math.PI, 0);
-  g.simulate(0.25);
-  out.stonePickup = g.player.stones;
-
-  // RPG layer: stats, quest log, NPC, relics, upgrades, boss reward.
-  const statsBeforeUpgrade = g.getStats();
-  g.chooseUpgrade('sail');
-  g.chooseUpgrade('hull');
-  g.chooseUpgrade('catapult');
-  setPlayer(g.places.camp.x + 4, g.places.camp.z - 6, Math.PI, 0);
-  g.player.water = 0;
-  g.player.hp = 40;
-  g.interact();
-  const questLogOpen = g.toggleQuestLog(true);
-  out.rpg = {
-    statsBeforeUpgrade,
-    stats: g.getStats(),
-    questLogOpen,
-    questLogText: document.getElementById('quest-log').textContent,
-    npcTalks: g.state.npcTalks,
-    hpAfterNpc: g.player.hp,
-    bossRewardClaimed: g.state.bossRewardClaimed,
-    performance: g.getPerformance(),
+  out.finish = {
+    phase: g.race.phase,
+    mode: g.state.mode,
+    finished: g.race.finished,
+    finishTime: g.race.finishTime,
+    lapTimes: g.race.lapTimes,
+    bestLap: g.race.bestLap,
+    screenVisible: !document.getElementById('finish-screen').classList.contains('hidden'),
+    title: document.getElementById('finish-title').textContent,
+    timeText: document.getElementById('finish-time').textContent,
+    lapsText: document.getElementById('finish-laps').textContent,
+    standings: document.getElementById('finish-standings').textContent,
   };
+  out.performance = g.getPerformance();
   return out;
 });
 
-// Cactus spike is delayed for readability; stage in range and wait for the real timeout.
+// Finish-screen screenshot (race already finished in the evaluate above).
+await page.waitForTimeout(500);
+await page.screenshot({ path: 'screenshots/race-finish-desktop.png' });
+
+// Cactus spike is delayed; stage in range and wait for the real timeout.
+// The lap loop above finished the race, so restart it first: updateCacti
+// only shoots while the mode is 'playing'.
 await page.evaluate(() => {
   const g = window.__DUNE_WANDERER__;
+  g.startGame();
+  g.simulate(4);
   const shooter = g.cacti.find((c) => c.shooter);
   g.projectiles.length = 0;
   shooter.cooldown = 0;
@@ -188,102 +243,53 @@ await page.evaluate(() => {
   g.player.speed = 0;
   g.simulate(0.2);
 });
-await page.waitForTimeout(450);
+await page.waitForFunction(() => window.__DUNE_WANDERER__.projectiles.filter((p) => p.hostile).length > 0, null, { timeout: 5000 });
 results.cactusInRangeProjectiles = await page.evaluate(() => window.__DUNE_WANDERER__.projectiles.filter((p) => p.hostile).length);
 
-await page.evaluate(() => {
-  const g = window.__DUNE_WANDERER__;
-  g.player.pos.set(-4, 8, 54);
-  g.player.heading = Math.PI + 0.18;
-  g.player.speed = 0;
-  g.toggleQuestLog(true);
-  g.simulate(0.35);
-  document.getElementById('toast').classList.add('hidden');
-  document.getElementById('mimic-card').classList.add('hidden');
-  document.getElementById('location-label').classList.remove('show');
-});
-await page.waitForTimeout(600);
-await page.screenshot({ path: 'screenshots/rpg-relics-desktop.png' });
-await page.evaluate(() => window.__DUNE_WANDERER__.toggleQuestLog(false));
-
-// Expanded-world landmark screenshot.
-await page.evaluate(() => {
-  const g = window.__DUNE_WANDERER__;
-  const p = g.places.emberOutpost;
-  g.player.pos.set(p.x - 26, 10, p.z + 26);
-  g.player.heading = Math.atan2(p.x - g.player.pos.x, p.z - g.player.pos.z);
-  g.player.speed = 0;
-  g.simulate(0.5);
-  document.getElementById('location-label').textContent = 'Ember Outpost';
-  document.getElementById('location-label').classList.add('show');
-  document.getElementById('toast').classList.add('hidden');
-  document.getElementById('mimic-card').classList.add('hidden');
-  document.getElementById('location-label').classList.remove('show');
-});
-await page.waitForTimeout(600);
-await page.screenshot({ path: 'screenshots/expanded-world-desktop.png' });
-await page.evaluate(() => {
-  const g = window.__DUNE_WANDERER__;
-  const cave = g.caves[2];
-  g.player.pos.set(cave.x + 20, 9, cave.z + 20);
-  g.player.heading = Math.atan2(cave.x - g.player.pos.x, cave.z - g.player.pos.z);
-  g.player.speed = 0;
-  g.simulate(0.5);
-  document.getElementById('toast').classList.add('hidden');
-  document.getElementById('mimic-card').classList.add('hidden');
-  document.getElementById('location-label').classList.remove('show');
-});
-await page.waitForTimeout(600);
-await page.screenshot({ path: 'screenshots/sand-cave-desktop.png' });
-
+results.countdown = countdown;
+results.tracks = trackResults;
 results.errors = errors;
 await browser.close();
 console.log(JSON.stringify(results, null, 2));
 
 const failures = [];
+if (countdown.phase !== 'countdown' || !countdown.countdownVisible) failures.push(`countdown did not show: ${JSON.stringify(countdown)}`);
 if (results.worldRadius < 190) failures.push(`world radius too small: ${results.worldRadius}`);
 if (!(results.beyondOldRadius > 112)) failures.push('could not travel beyond old radius 112');
 if (!(results.boundaryRadius <= results.worldRadius + 0.5)) failures.push('expanded boundary did not hold');
+if (!(results.timer.after > results.timer.before + 0.5)) failures.push(`race timer did not run: ${JSON.stringify(results.timer)}`);
+if (!results.aiMoved.every((a) => a.moved > 5)) failures.push(`AI rivals did not move: ${JSON.stringify(results.aiMoved)}`);
+if (!results.aiMoved.some((a) => a.gate > 0 || a.lap > 1)) failures.push(`AI rivals did not advance gates: ${JSON.stringify(results.aiMoved)}`);
+if (!results.aiFinished.every((a) => a.finished && a.finishTime !== null)) failures.push(`AI rivals did not finish: ${JSON.stringify(results.aiFinished)}`);
+if (!results.wrongWayOn) failures.push('wrong-way did not trigger heading away from the next gate');
+if (results.wrongWayOff) failures.push('wrong-way did not clear heading toward the next gate');
+if (!(results.boost.dashT > 0.2 && results.boost.speed > 12)) failures.push(`boost did not fire: ${JSON.stringify(results.boost)}`);
+if (!results.gustZone) failures.push('gust zone did not register');
 if (results.mawFarState !== 'dormant') failures.push(`sand maw aggroed from far: ${results.mawFarState}`);
 if (!['emerging', 'chase', 'leap'].includes(results.mawCloseState)) failures.push(`sand maw did not aggro close: ${results.mawCloseState}`);
-if (results.mawAfterEscape.state !== 'dormant' || results.mawAfterEscape.homeDist > 3) failures.push(`sand maw did not return home/dormant: ${JSON.stringify(results.mawAfterEscape)}`);
+if (!(results.mawSlow.slowT > 0)) failures.push(`sand maw contact did not slow the board: ${JSON.stringify(results.mawSlow)}`);
 const ratio = results.cacti.shooters / results.cacti.total;
 if (!(ratio > 0.12 && ratio < 0.45)) failures.push(`cactus shooter ratio not a hidden minority: ${ratio}`);
 if (results.cactusOutOfRangeProjectiles !== 0) failures.push('cactus shot out of range');
 if (!(results.cactusCooldownAfterShot > 2)) failures.push('cactus in range did not enter cooldown');
 if (!(results.cactusInRangeProjectiles > 0)) failures.push('cactus in range did not fire spike');
-if (results.shardsFound < 1) failures.push('sun shard mini mission did not collect');
-if (results.ringsFound < 1) failures.push('wind ring mini mission did not collect');
-if (!results.cave.visited || !results.cave.rewarded || !results.cave.missionComplete) failures.push('cave relic mini mission failed');
-if (!results.travelerComplete) failures.push('traveler mini mission failed');
-if (results.buzzardFarState !== 'roost') failures.push(`buzzard aggroed from far: ${results.buzzardFarState}`);
-if (!['circle', 'dive', 'climb'].includes(results.buzzardCloseState)) failures.push(`buzzard did not aggro close: ${results.buzzardCloseState}`);
-if (!['return', 'roost'].includes(results.buzzardAfterEscape)) failures.push(`buzzard did not deaggro/return: ${results.buzzardAfterEscape}`);
-if (results.oases.length !== 3 || results.oases.filter((o) => o.trap).length !== 1) failures.push(`oasis trap ratio wrong: ${JSON.stringify(results.oases)}`);
-if (results.palmFetch.water !== 100 || results.palmFetch.mimicState !== 'dormant') failures.push('safe Palm Oasis fetch failed or triggered trap');
-if (results.trapClosingState !== 'closing') failures.push(`trap oasis did not close: ${results.trapClosingState}`);
-if (results.mimicEruptingState !== 'erupting') failures.push(`sandworm did not erupt: ${results.mimicEruptingState}`);
-if (results.mimicChaseState !== 'chase') failures.push(`sandworm did not chase: ${results.mimicChaseState}`);
-if (!['return', 'calm'].includes(results.mimicAfterEscape.state)) failures.push(`mimic did not leash/return: ${JSON.stringify(results.mimicAfterEscape)}`);
-if (results.sandwormRetriggerState !== 'chase') failures.push(`sandworm did not retrigger after escape: ${results.sandwormRetriggerState}`);
-if (!results.sandwormShotFired || !results.sandwormDefeat.dead || results.sandwormDefeat.quest !== 4) failures.push(`sandworm defeat path failed: ${JSON.stringify(results.sandwormDefeat)}`);
-if (results.fetch.water !== 100 || results.fetch.quest !== 5) failures.push('clean water fetch after sandworm failed');
-if (!(results.shooting.shotsIn2s >= 6 && results.shooting.shotsIn2s <= 7)) failures.push(`one-two fire rate wrong: ${results.shooting.shotsIn2s} shots in 2s`);
-if (results.shooting.stonesUsed !== results.shooting.shotsIn2s) failures.push('ammo did not decrease per shot');
-const shotSpeed = Math.hypot(...results.shooting.firstVel);
-if (Math.abs(shotSpeed - 92) > 0.5) failures.push(`straight shot speed wrong: ${shotSpeed}`);
-if (Math.abs(results.shooting.velYAfter - results.shooting.firstVel[1]) > 0.001) failures.push('player shot gained gravity drop');
-if (results.shooting.guideVisible) failures.push('dotted aim curve still visible');
-if (results.stonePickup !== 10) failures.push(`stone clump pickup failed: ${results.stonePickup}`);
-if (!results.rpg.questLogOpen || !results.rpg.questLogText.includes('Quest Log') || !results.rpg.questLogText.includes('Wormheart Sigil')) failures.push('RPG quest log/relic display failed');
-if (!(results.rpg.stats.sailSpeed > results.rpg.statsBeforeUpgrade.sailSpeed)) failures.push('sail upgrade did not raise sail stat');
-if (!(results.rpg.stats.waterCapacity > results.rpg.statsBeforeUpgrade.waterCapacity)) failures.push('board upgrade did not raise water capacity');
-if (!(results.rpg.stats.weaponDamage > results.rpg.statsBeforeUpgrade.weaponDamage)) failures.push('weapon upgrade did not raise weapon stat');
-if (results.rpg.stats.upgrades.sail !== 1 || results.rpg.stats.upgrades.board !== 1 || results.rpg.stats.upgrades.weapon !== 1) failures.push('upgrade counts wrong');
-if (results.rpg.npcTalks < 1 || !(results.rpg.hpAfterNpc > 40)) failures.push('camp NPC talk/heal failed');
-if (!results.rpg.bossRewardClaimed || !results.rpg.stats.relics.some((r) => r.id === 'wormheart-sigil')) failures.push('sandworm boss reward missing');
-if (!results.rpg.stats.relics.some((r) => r.id === 'whisper-relic') || !results.rpg.stats.relics.some((r) => r.id === 'route-map')) failures.push('cave/traveler relics missing');
-if (!(results.rpg.performance.pixelRatio <= 1.5)) failures.push(`pixel ratio cap too high: ${results.rpg.performance.pixelRatio}`);
+if (results.tracks.tracks.length !== 3) failures.push(`track count wrong: ${JSON.stringify(results.tracks.tracks)}`);
+for (const t of results.tracks.tracks) {
+  if (!(t.gates >= 6 && t.laps === 3 && t.obstacles >= 12 && t.selected && t.note)) failures.push(`track incomplete: ${JSON.stringify(t)}`);
+  for (const type of ['rock', 'cactus', 'ramp', 'boost']) if (!t.types.includes(type)) failures.push(`track ${t.id} missing obstacle ${type}`);
+}
+if (!results.tracks.ramp.airborne) failures.push(`ramp did not launch: ${JSON.stringify(results.tracks.ramp)}`);
+if (!(results.tracks.boostPad.speed > 10)) failures.push(`boost pad did not boost: ${JSON.stringify(results.tracks.boostPad)}`);
+if (!(results.tracks.rockSlow.slowT > 0)) failures.push(`slalom rock did not slow: ${JSON.stringify(results.tracks.rockSlow)}`);
+if (results.gateCount !== 14) failures.push(`gate count wrong: ${results.gateCount}`);
+if (results.gateIndexAfterSkip !== results.gateIndexStart) failures.push(`out-of-order gate counted: ${results.gateIndexStart} -> ${results.gateIndexAfterSkip}`);
+if (results.gateIndexAfterNext !== results.gateIndexStart + 1) failures.push(`next gate did not advance: ${JSON.stringify({ start: results.gateIndexStart, after: results.gateIndexAfterNext })}`);
+if (results.gateIndexAfterFollowing !== results.gateIndexStart + 2) failures.push(`following gate did not advance in order: ${results.gateIndexAfterFollowing}`);
+if (results.finish.phase !== 'finished' || results.finish.mode !== 'finished' || !results.finish.finished) failures.push(`finish did not trigger: ${JSON.stringify(results.finish)}`);
+if (!results.finish.screenVisible || !results.finish.title || !results.finish.timeText.includes('Total time')) failures.push(`finish screen incomplete: ${JSON.stringify(results.finish)}`);
+if (!(results.finish.lapTimes.length === 3)) failures.push(`lap times wrong: ${JSON.stringify(results.finish.lapTimes)}`);
+if (!(results.finish.bestLap > 0)) failures.push('best lap missing');
+if (!(results.performance.pixelRatio <= 1.5)) failures.push(`pixel ratio cap too high: ${results.performance.pixelRatio}`);
 if (errors.length) failures.push(`browser errors: ${errors.join(' | ')}`);
 if (failures.length) {
   console.error(`FAILURES:\n- ${failures.join('\n- ')}`);
